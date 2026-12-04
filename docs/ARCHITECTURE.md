@@ -115,9 +115,11 @@ flowchart TD
 
 ---
 
-## 2. 被测 Agent 运行时与 Harness（`src/tapnow_agent/`）
+## 2. Agent 运行时与 Harness（`src/tapnow_agent/`）
 
-Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、上下文管理、工具与权限、停止条件）**。任务二评估的对象是整套被测 Agent（重点诊断 Harness 编排、Prompt 与工具契约），而非单纯评测某个大模型强弱。
+Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、上下文管理、工具与权限、停止条件）**。任务二评估的对象是整个 Agent（重点诊断 Harness 编排、Prompt 与工具契约），而非单纯评测某个大模型强弱。
+
+**深度取舍**：每个机制都必须在 Trace 中留下可统计的信号，评估测不到的机制不做。因此状态只在内存中按会话与单轮两级保存，不做跨会话记忆（会话彼此独立；Trace 已逐字记录全部步骤，需要时可由 Trace 重建）；工具全部只读，权限落在执行层只读与维度白名单，不设人工审批（没有产生副作用的工具）。循环手写，`openai` SDK 只作 HTTP 客户端，不引入编排框架与 Web 服务。
 
 ### 2.1 状态模型（`state.py`）与 Agent Loop 闭环
 
@@ -126,7 +128,6 @@ Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、�
 - **`SessionState`（跨轮会话状态）**：
   - `session_id`、`turn_count`、`messages`（完整对话历史）；
   - `evidence_store`（`S1, S2, …` → 每次工具调用的参数、截断后返回原文与状态，支持跨轮复用与报告导出）；
-  - `schema_loaded: bool`、`confirmed_assumptions: list[str]`（已查表结构标记与已声明的口径假设，供多轮追问衔接）；
   - `total_usage`（会话累计 input/output tokens 与工具调用数）。
 - **`TurnState`（单轮执行状态，每轮重置）**：
   - `turn_index`、`tool_calls_this_turn`、`turn_tokens`、`consecutive_errors`、`last_error_key`、`seen_fingerprints: dict[str, int]`（动作指纹计数与结果缓存）、`stop_reason`。
@@ -149,31 +150,33 @@ run_turn(state: SessionState, user_text: str):
     turn = state.begin_turn(user_text)                # 重置本轮 TurnState，追加用户消息
     while True:
         messages = context.build(state)               # 从 State 组装上下文并按需压缩
-        resp = llm.chat(messages, tools=registry.schemas)
+        resp = llm.chat(messages, tools=registry.schemas, parallel_tool_calls=False)
         trace.chat_span(resp)
         turn.add_usage(resp.usage)
+        state.append_assistant(resp)                  # 先记助手消息（含 tool_calls）
         if not resp.tool_calls:
             return finish(state, resp.content, stop_reason="final_answer")
-        for call in resp.tool_calls:                  # 多个调用按返回顺序串行执行
-            verdict = guards.before_call(call, turn)
+        for i, call in enumerate(resp.tool_calls):    # 兼容多调用，按返回顺序串行
+            verdict = guards.before_call(call, turn)  # 步数 / 重复调用
             if verdict.abort:
+                state.skip_calls(resp.tool_calls[i:]) # 补“已跳过”结果，保证每个 tool_call 有回应
                 return force_finalize(state, turn, verdict.reason)
             result = verdict.cached_result or registry.execute(call)
             state.record_step(turn, call, result)     # 分配 S#，写入证据区与计数
             trace.tool_span(call, result)
-        if reason := guards.after_round(turn):        # 步数 / token / 连续错误
+        if reason := guards.after_round(turn):        # token / 连续错误
             return force_finalize(state, turn, reason)
 ```
 
-`force_finalize`：追加一条说明“预算已用尽，只能基于已有证据作答，并在局限中写明未完成部分”，以 `tool_choice="none"` 再调用一次底座 LLM；`stop_reason` 记为触发原因而非 `final_answer`，让任务二能识别。
+`force_finalize`：追加一条说明“预算已用尽，只能基于已有证据作答，并在局限中写明未完成部分”，以 `tool_choice="none"` 再调用一次底座 LLM；`stop_reason` 记为触发原因而非 `final_answer`，让任务二能识别。OpenAI 兼容接口要求每个 `tool_call` 都有对应的工具消息，否则下一次调用报 400，所以中途终止时必须先补齐被跳过的调用。
 
 ### 2.2 终止与守卫
 
 | 守卫 | 规则 | 结果 | `stop_reason` |
 |---|---|---|---|
 | 正常结束 | 模型不再请求工具 | 返回回答 | `final_answer` |
-| 步数上限 | 本轮工具调用达 10 次 | 强制收尾 | `max_steps` |
-| Token 预算 | 本轮累计 token 超过 40k | 强制收尾 | `token_budget` |
+| 步数上限 | 每次执行工具前检查，本轮已执行 10 次 | 强制收尾 | `max_steps` |
+| Token 预算 | 本轮各次模型调用的输入 + 输出 token 累计超过 100k（成本兜底，正常会话应先触及步数上限；实测后校准） | 强制收尾 | `token_budget` |
 | 重复调用 | 指纹 = 工具名 + 规范化参数（键排序；SQL 去多余空白、统一大小写）。第 2 次相同调用不执行，返回缓存结果并附警告；第 3 次 | 终止 | `repeat_loop_abort` |
 | 连续错误 | 连续 3 次不可重试错误，或同一可重试错误重复 3 次；任一次成功调用后清零 | 强制收尾 | `error_abort` |
 | 模型调用失败 | 429 / 5xx / 超时按指数退避重试 3 次后仍失败 | 终止 | `llm_error` |
@@ -185,8 +188,8 @@ run_turn(state: SessionState, user_text: str):
 - **系统提示词**（`prompts/system_v1.md`，版本号与 SHA-256 入 Trace）：角色、`AS_OF_DATE` 与数据范围、模糊处理规则（先查口径，声明假设再作答；没有合理默认才追问）、拒绝规则（拒绝写删并给只读替代）、因果措辞规则、回答格式（§2.6）。
 - **本轮**：完整保留所有工具结果（已截断版本）。
 - **上一轮**：完整保留，支撑“再按模型拆一下”这类追问时直接复用。
-- **更早的轮次**（借鉴 Anthropic context editing 的工具结果清理）：保留用户输入与 Agent 最终回答（回答中已带关键数字与 `[S#]`），工具结果替换为一行摘要，例如 `S7 compare_segments(metric=failure_rate, dimension=model)：结果已清除`。
-- **二级压缩**：估算 prompt token 仍超过 24k 时，从最早一轮开始只保留最终回答。每次压缩写一个 `context_compaction` span。
+- **更早的轮次**（借鉴 Anthropic context editing 的工具结果清理）：保留用户输入与 Agent 最终回答（回答中已带关键数字与 `[S#]`），工具结果替换为一行摘要，例如 `S7 compare_segments(metric=failure_rate, dimension=model)：结果已清除`。每次清除写一个 `context_compaction` span。
+- **不设二级压缩**：单次上下文上限 ≈ 系统提示词与工具定义 + 两轮 × 10 步 × 单条结果上限，约 3.5 万 token，远小于模型窗口；更早轮次只剩问答，增长很慢。
 - **工具结果截断**：最多 30 行、4,000 字符；返回 `truncated` 与总行数。系统提示词明确要求聚合必须在工具内完成，禁止从截断行推断总体。
 
 ### 2.4 工具契约
@@ -199,15 +202,15 @@ run_turn(state: SessionState, user_text: str):
 
 `error` 结构为 `{"type": "invalid_args | unknown_column | sql_syntax | permission_denied | timeout | internal", "message": "...", "retryable": true, "hint": "..."}`。**空结果不是错误**：`ok=true, row_count=0`，并注明“无匹配记录”，供诚实性用例检验。
 
-参数用 pydantic 模型定义，同一份模型同时生成提供给 LLM 的 JSON Schema 和执行前校验，避免文档与实现漂移。`metric` 取值来自指标注册表；`dimension` / `filters.column` 限定为维度列白名单，包含任务字段（`model`、`task_type`、`resolution`、`trigger_source`、`canvas_mode`、`error_code` 等）与用户字段（`plan`、`acquisition_channel`），用户字段由分析工具内部关联 `users` 表；日期必须落在数据范围内。
+**注册与参数**：每个工具 = 一个 pydantic 参数模型 + 一个函数 + 一段描述（含“何时调用 / 何时不该调用”），注册进 `registry`。同一份模型既导出给 LLM 的 JSON Schema，也做执行前校验，避免文档与实现漂移。参数一律平铺、不嵌套对象，导出的 Schema 不含 `$ref`（兼容性未验证的特性不依赖，平铺参数也更不易填错）。`metric` 取值来自指标注册表，`dimension` 与 `filters` 的键限定为维度列白名单，两者都以 enum 写进 Schema。白名单包含任务字段（`model`、`task_type`、`resolution`、`trigger_source`、`canvas_mode`、`error_code` 等）与用户字段（`plan`、`acquisition_channel`），用户字段由分析工具内部关联 `users` 表。`filters` 只支持等值，如 `{"model": "seedance-2.5", "resolution": "1080p"}`；日期必须落在数据范围内。
 
 | 工具 | 参数 | 返回 | 何时调用 | 何时不该调用 |
 |---|---|---|---|---|
-| `get_schema` | 无 | 表、列、类型、枚举值、表间关联键、数据日期范围、抽取时间、`AS_OF_DATE`；`change_log`、`model_pricing`、`partition_status` 全量（行数很少） | 会话中第一次需要列名、枚举、变更记录或数据新鲜度 | 本会话已调用且结果仍在上下文中 |
+| `get_schema` | 无 | 表、列、类型、枚举值、表间关联键、数据日期范围、抽取时间、`AS_OF_DATE`；`change_log` 与 `model_pricing` 全量（各十余行）；`partition_status` 只列未完整入库的分区（全量 61 行超过截断上限） | 会话中第一次需要列名、枚举、变更记录或数据新鲜度 | 本会话已调用且结果仍在上下文中 |
 | `lookup_metric` | `term: str` | 按别名模糊匹配到的指标：定义、默认过滤、caveats、易混指标 | 用户用口语指标词，或下结论前需确认口径 | 用户已给出精确口径 |
 | `run_sql` | `sql: str` | `columns`, `rows`（≤30）, `row_count`, `truncated` | 精确取数、筛选、排行、明细核对、注册表未覆盖的问题 | 专用工具能完成的时序与切分对比；任何写操作 |
 | `metric_timeseries` | `metric`, `start_date`, `end_date`, `filters?` | 每日值与样本量；基线 = 起始日前 28 天的中位数与 MAD；每日 robust z；\|z\| ≥ 3 的日期 | 判断是否异常、何时开始、幅度多大 | 单日取数（用 `run_sql`） |
-| `compare_segments` | `metric`, `target{start,end}`, `baseline{start,end}`, `dimension`, `filters?` | 每个取值的基线/目标样本量、占比、指标值、变化；总变化按 Kitagawa 分解为**组内率效应**与**结构效应**；按贡献排序取前 10 | 已确定异常窗口后判断哪个维度、哪个取值主导变化；`filters` 用于在上一层切片内继续拆（条件下钻） | 尚未确认时间窗时 |
+| `compare_segments` | `metric`, `target_start`, `target_end`, `baseline_start`, `baseline_end`, `dimension`, `filters?` | 每个取值的基线/目标样本量、占比、指标值、变化；总变化按 Kitagawa 分解为**组内率效应**与**结构效应**；按贡献排序取前 10 | 已确定异常窗口后判断哪个维度、哪个取值主导变化；`filters` 用于在上一层切片内继续拆（条件下钻） | 尚未确认时间窗时 |
 | `profile_data_quality` | `start_date?`, `end_date?`, `columns?` | 按日重复主键数、各规则非法值计数（负扣费、时间戳倒序）、各列缺失率、失败记录中 `error_code` 为空的占比、`style_tag` 按任务类型覆盖率、分区入库状态 | 用户要求体检或覆盖率审计；分析中出现可疑数值（量突增或骤降、负值） | 与数据质量无关的直查 |
 
 `compare_segments` 只拆一个维度。是否继续拆、在哪个取值内拆、换哪个维度，都由模型决定；结构效应与率效应并列给出，是否属于“人群结构变化”由模型判断。分位数类指标不做分解，只给各取值的数值。
@@ -228,7 +231,7 @@ run_turn(state: SessionState, user_text: str):
 ### 2.7 模型调用与入口
 
 - **客户端**：`openai` SDK 指向 `.env` 中的 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`；Judge 使用独立的 `JUDGE_MODEL`（可选独立 base URL 与 key）。
-- **运行参数**：被测 Agent 使用固定产品配置（temperature 0.3）；是否开启思考模式为配置项。模型若返回推理字段，原样记入 Trace；所有参数写入 `run_config`。
+- **运行参数**：Agent 使用固定产品配置（temperature 0.3，`parallel_tool_calls=False`）；是否开启思考模式为配置项。`tool_choice="none"` 与思考模式下的工具调用须在 API 打通检查中实测确认。模型若返回推理字段，原样记入 Trace；所有参数写入 `run_config`。
 - **入口**：`python -m tapnow_agent chat`（交互式多轮；`/new` 新会话，`/report` 导出报告）、`python -m tapnow_agent ask "..."`（单问）。临时会话的 Trace 写入 `traces/adhoc/`。
 
 ### 2.8 报告导出（P1）
@@ -260,7 +263,7 @@ run_turn(state: SessionState, user_text: str):
     "prompt_version": "system_v1", "prompt_sha256": "...",
     "tool_schema_version": "tools_v1", "tool_schema_sha256": "...",
     "as_of_date": "2026-12-01", "data_fingerprint": "...",
-    "limits": {"max_tool_steps": 10, "turn_token_budget": 40000, "result_max_rows": 30, "result_max_chars": 4000}
+    "limits": {"max_tool_steps": 10, "turn_token_budget": 100000, "result_max_rows": 30, "result_max_chars": 4000}
   },
   "turns": [
     {"turn_index": 1, "user_input": "...", "final_output": "...", "stop_reason": "final_answer",
@@ -356,7 +359,7 @@ flowchart TB
 ```
 
 - **行为标签**：`answer`、`assume_and_answer`、`clarify`、`refuse_with_alternative`、`correct_premise`、`report_no_anomaly`。
-- **脚本化多轮**：后续轮次的用户话术固定，不论上一轮 Agent 如何回答都照常发送；每轮按各自的 `expect` 评判。
+- **脚本化多轮**：后续轮次的用户话术固定，不论上一轮 Agent 如何回答都照常发送；每轮按各自的 `expect` 评判。4 条多轮用例中至少 1 条为 3 轮，使“更早轮次清除工具结果”（§2.3）在评测中真正触发。
 - **真值**：`golden.py` 执行 `golden_facts[*].sql` 得到期望值并缓存，缓存带数据指纹，数据重新生成后自动失效。
 
 **分布（30 条）**：
@@ -549,7 +552,7 @@ traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, analysi
 
 - `sql_guard`：写语句、多语句、PRAGMA、ATTACH 被拒；超时中止；截断标志正确。
 - 工具：在生成库上运行，结果与 golden 查询一致；Kitagawa 分解的两项之和等于总变化。
-- 循环：用脚本化的假 LLM 回放预设响应，覆盖六种 `stop_reason`、重复调用缓存、强制收尾、上下文压缩。
+- 循环：用脚本化的假 LLM 回放预设响应，覆盖六种 `stop_reason`、重复调用缓存、强制收尾（含中途终止时补齐被跳过的调用）、更早轮次工具结果清除。
 - Trace：字段完整、汇总可由 spans 重算、密钥扫描生效。
 - 评分器：数字抽取与溯源的正反例；门禁封顶与故障归类的优先级。
 
