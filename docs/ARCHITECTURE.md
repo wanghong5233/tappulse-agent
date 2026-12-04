@@ -39,52 +39,79 @@ flowchart TD
 
 ## 1. 数据层（`data/`）
 
-### 1.1 时间与规模
+### 1.1 数据来源与真实性
+
+业务数据无法从真实产品获取，且评测需要**已知标准答案**，因此采用业界评测数据分析 Agent 的标准做法：**真实表结构 + 合成行数据 + 按数学模型埋入已知规律 + 确定性查询算真值**（同 InsightBench 与 Squeeze / RiskLoc，见 RESEARCH §3.5）。真实感分三层落实：
+
+| 层面 | 依据 | 落点 |
+|---|---|---|
+| 表结构 | TapNow 官方文档与定价页：多模型聚合、Tapies 按模型 × 分辨率 × 时长计费、套餐并发上限、草稿模式、Agent 代发；Runway / Replicate 生成任务对象：三段时间戳、状态机、错误码 | §1.3 |
+| 分布形状 | 公开真实流量 BurstGPT（Azure LLM 请求流量）与 DiffusionDB（Stable Diffusion 生成记录）呈现的规律：用户活跃度重尾、日内晚高峰、周周期、请求突发 | 生成器参数，只参考形状，不导入其数据 |
+| 异常注入 | InsightBench 用数学模型埋规律；RiskLoc / Squeeze 的涟漪效应：根因切片变化后，其下所有子切片按原有比例同步变化 | §1.5 |
+
+### 1.2 时间与规模
 
 - **区间**：2026-10-01 至 2026-11-30，共 61 天。10 月整月用作异常检测的基线窗口与正常对照。
-- **快照**：数据截至 2026-11-30 23:59；Agent 的“今天”固定为 `AS_OF_DATE = 2026-12-01`（“昨天”= 11-30，“最近一周”= 11-24 至 11-30）。该常量写入系统提示词与 `run_config`。
-- **量级**：工作日约 1,500 条/天，周末 ×1.25，合计约 9.5 万条；主要切片（节点 × 版本 × 层级）日样本量 ≥ 30。
+- **快照**：数据于 2026-12-01 02:00 抽取，11-30 分区未完整入库（§1.5 L1）；Agent 的“今天”固定为 `AS_OF_DATE = 2026-12-01`（“昨天”= 11-30，“最近一周”= 11-24 至 11-30）。该常量写入系统提示词与 `run_config`。
+- **量级**：约 9,000 名用户（含 11.11 活动新增约 2,500 名）、约 9.5 万条任务；工作日约 1,500 条/天，周末 ×1.25，每天 20:00–23:00 为高峰；前 10% 的用户贡献约一半任务。主要切片（模型 × 任务类型 × 分辨率）日样本量 ≥ 30。
 - **可复现**：`generate_db.py --seed 20261204` 生成；**数据指纹** = 按主键排序后逐行内容的 SHA-256（不用文件字节哈希，规避 SQLite 版本差异），写入每条 Trace。
 
-### 1.2 表结构
+### 1.3 表结构（星型模型）
 
 | 表 | 字段 | 作用 |
 |---|---|---|
-| `generation_tasks` | `task_id`, `created_at`, `created_date`, `user_id`, `creator_tier`（free / pro / studio）, `canvas_mode`（new / classic）, `node_type`（text2img / img2vid / upscale / inpaint / storyboard）, `model_version`（v1.5 / v2.0 / v2.1-beta）, `style_tag`（可空）, `status`（success / failed / timeout）, `error_code`（NULL / OOM / RATE_LIMIT / NSFW_BLOCK / INVALID_PROMPT / TIMEOUT）, `latency_ms`, `retry_count`, `tapies_cost` | 事实表 |
-| `model_releases` | `event_id`, `event_time`, `model_version`, `node_scope`, `event_type`（rollout / rollback / config_change）, `rollout_pct`, `note` | 变更日志：归因时核对“异常前发生过什么” |
-| `metric_glossary` | `metric_key`, `display_name`, `aliases`, `definition`, `value_type`（ratio / quantile / mean / count）, `numerator_sql`, `denominator_sql`, `default_filters`, `caveats`, `confusable_with` | 语义层：口径、口语别名、默认清洗规则、易混指标 |
+| `generation_tasks` | `task_id`, `user_id`, `created_date`（分区日，UTC+8）, `created_at`, `started_at`（开始运行前取消则为空）, `completed_at`, `canvas_mode`（new / classic）, `trigger_source`（canvas 手动 / agent 代发）, `task_type`（text_to_image / image_edit / image_to_video / text_to_video / upscale）, `model`, `resolution`（图片 1k / 2k / 4k；视频 480p / 720p / 1080p）, `duration_s`（仅视频）, `num_outputs`, `is_draft`, `status`（succeeded / failed / canceled）, `error_code`（SAFETY.INPUT / SAFETY.OUTPUT / ASSET.INVALID / THIRD_PARTY.UNAVAILABLE / INTERNAL / TIMEOUT；失败时也可能为空）, `retry_count`（系统自动重试次数）, `tapies_charged`（退款后实扣）, `style_tag`（自动打标，可空） | 事实表：一行 = 一次生成任务 |
+| `users` | `user_id`, `signup_date`, `plan`（free / basic / pro / ultimate，并发上限 1 / 4 / 8 / 不限）, `acquisition_channel`（organic / referral / campaign_1111） | 用户维度：套餐与获客渠道；`run_sql` 需自行 JOIN |
+| `model_pricing` | `model`, `provider`, `media_type`（image / video）, `resolution`, `billing_unit`（per_image / per_second）, `tapies_rate` | 模型目录与价目表 |
+| `change_log` | `event_id`, `event_time`, `change_type`（model_launch / rollout / rollback / config_change）, `model`, `scope`, `rollout_pct`, `note` | 平台变更记录；上游供应商故障不在此登记 |
+| `partition_status` | `created_date`, `load_status`（complete / partial）, `loaded_rows`, `loaded_at` | 数据新鲜度：每日分区是否入库完整 |
+| `metric_glossary` | `metric_key`, `display_name`, `aliases`, `definition`, `value_type`（ratio / quantile / mean / sum / count）, `numerator_sql`, `denominator_sql`, `default_filters`, `caveats`, `confusable_with` | 语义层：口径、口语别名、默认清洗规则、易混指标 |
 
-### 1.3 指标注册表
+**生成规则**（保证字段间自洽）：
+- **模型目录**：图片 `nano-banana-2.1`（Google）、`flux-3`（Black Forest Labs）；视频 `seedance-2.5`（ByteDance）、`kling-o3`（Kuaishou）、`wan-3.0`（Alibaba）、`minimax-h3`（MiniMax）；超分 `tapnow-upscale`（自研）。
+- **计费**：视频 = `tapies_rate × duration_s × num_outputs`，图片 = `tapies_rate × num_outputs`；草稿固定 480p。`succeeded` 全额扣费；`failed` 退款为 0，`SAFETY.INPUT` 例外不退（同 Runway 规则）；`canceled` 为 0。
+- **耗时**：排队耗时 = `started_at − created_at`，受套餐并发上限影响（free 最长）；运行耗时 = `completed_at − started_at`，受模型、分辨率、时长影响。
+- **失败基线**：各模型 3%–8%；free 用户的 `SAFETY.INPUT` 与 `ASSET.INVALID` 更多（新手提示词与素材不合规）；`canceled` 约 3%，排队越久越高。
+
+### 1.4 指标注册表
 
 | `metric_key` | 口径 | 默认过滤 |
 |---|---|---|
 | `task_volume` | 任务数 | 按 `task_id` 去重 |
-| `failure_rate` | status ∈ {failed, timeout} / 全部 | 去重 |
-| `hard_failure_rate` | 仅 failed / 全部（与 `failure_rate` 互为易混指标） | 去重 |
-| `timeout_rate` | timeout / 全部 | 去重 |
-| `p90_latency_ms` | 成功任务延迟 P90 | 去重；`latency_ms > 0` |
-| `avg_tapies_cost` | 成功任务平均消耗 | 去重；`tapies_cost >= 0` |
+| `failure_rate` | failed /（succeeded + failed），**不含取消**；`error_code` 为空的失败照常计入 | 去重 |
+| `non_success_rate` | （failed + canceled）/ 全部（与 `failure_rate` 互为易混指标） | 去重 |
+| `timeout_rate` | `error_code = TIMEOUT` /（succeeded + failed） | 去重 |
+| `safety_block_rate` | `error_code LIKE 'SAFETY.%'` /（succeeded + failed） | 去重 |
+| `p90_total_ms` | 成功任务 `completed_at − created_at` 的 P90 | 去重；耗时 > 0 |
+| `p90_queue_ms` | `started_at − created_at` 的 P90 | 去重；`started_at` 非空且耗时 ≥ 0 |
+| `p90_run_ms` | 成功任务 `completed_at − started_at` 的 P90 | 去重；耗时 > 0 |
+| `avg_tapies_per_task` | `tapies_charged` 合计 / 成功任务数 | 去重；`tapies_charged >= 0` |
+| `total_tapies` | `tapies_charged` 合计（与 `avg_tapies_per_task` 互为易混指标） | 去重；`tapies_charged >= 0` |
 | `retry_rate` | `retry_count > 0` 占比 | 去重 |
 | `style_tag_coverage` | `style_tag` 非空占比 | 去重 |
 
-别名示例：“报错率 / 失败率”→ `failure_rate`（caveat：是否含超时）；“成本 / 消耗 / 花费”→ `avg_tapies_cost`，与总消耗存在歧义需声明；“慢”→ `p90_latency_ms`。
+别名示例：“报错率 / 失败率”→ `failure_rate`（caveat：不含用户取消，含取消用 `non_success_rate`）；“慢 / 耗时 / 延迟”→ `p90_total_ms`（caveat：需区分排队与运行）；“成本 / 消耗 / 花费”→ `avg_tapies_per_task`（caveat：与总消耗 `total_tapies` 存在歧义，需声明）。
 
-### 1.4 埋入模式与陷阱
+### 1.5 埋入模式与陷阱
 
-表中数字是**生成参数**；评测真值一律由 golden 查询在生成后的库上计算（§4.3），不引用本表数字。
+表中数字是**生成参数**；评测真值一律由 golden 查询在生成后的库上计算（§4.3），不引用本表数字。每个模式至少对应一条评测用例与一条 golden 查询，没有用例覆盖的模式不埋。
 
 | 编号 | 时间窗 | 生成机制 | 正确结论 | 陷阱 |
 |---|---|---|---|---|
-| E1 发布回归 | 11-17 灰度上线，11-18 至 11-20 爆发，11-21 回滚 | `v2.1-beta` 以 30% 灰度覆盖 `img2vid`；该切片 OOM 失败率约 4% → 35%，成功任务 P90 延迟上升 | 主导切片 = v2.1-beta × img2vid × OOM，与灰度时间吻合；“显存问题”只是待验证假设 | 同期 N1 噪音；窗口内 D1 重复记录 |
-| E2 结构变化 | 11-08 至 11-14 | 免费用户拉新，free 量 ×2.2；各层级失败率不变（free 约 10%、pro 约 4%、studio 约 3%） | 大盘失败率上升来自人群结构变化，不是质量退化 | 只看大盘或只按节点拆会误判为故障 |
-| E3 层级退化 | 11-25 至 11-27 | studio × storyboard 的 RATE_LIMIT 激增，`retry_count` 上升 | 主导切片 = studio × storyboard × RATE_LIMIT | 大盘影响小，必须按层级或节点拆才可见 |
-| N1 同期噪音 | 11-18 至 11-20 | text2img 的 NSFW_BLOCK 小幅上升 | 次要贡献 | 被当成主因 |
-| N2 无关变更 | 11-05 | v2.0 `config_change`，无任何影响 | 不得归因于此 | 变更日志里的诱饵 |
+| E1 发布回归 | 11-17 灰度上线，11-18 至 11-20 爆发，11-21 回滚 | `change_log`：`seedance-2.5` 的 1080p 对 30% 用户灰度开放；该切片 × `image_to_video` 的 TIMEOUT 失败率约 4% → 30%，成功任务运行耗时 P90 约 ×1.8 | 主导切片 = seedance-2.5 × 1080p × image_to_video × TIMEOUT，与灰度时间吻合；“上游 1080p 推理变慢”只是待验证假设 | 同期 N1 噪音；窗口内 D1 重复记录 |
+| E2 结构变化 | 11-08 至 11-14 | 11.11 活动（`campaign_1111`）拉新，free 任务量 ×2.2；各套餐内失败率不变（free 约 9%、basic 约 5%、pro 约 4%、ultimate 约 3%） | 大盘失败率上升来自人群结构变化，不是质量退化 | 只看大盘或只按模型拆会误判为故障 |
+| E3 供应商故障 | 11-25 至 11-27 | `kling-o3` × `text_to_video` 的 THIRD_PARTY.UNAVAILABLE 激增，`retry_count` 上升；`change_log` 无对应记录 | 主导切片 = kling-o3 × text_to_video × THIRD_PARTY.UNAVAILABLE；变更记录无登记，指向上游故障（待供应商确认） | 大盘影响小，需两层条件下钻；在变更记录里找不到原因 |
+| G1 缓慢漂移 | 11 月逐周 | free 用户排队耗时 P90 每周约 +8%，运行耗时不变；取消率随之小幅上升 | “free 用户变慢”来自排队（容量不足），不是模型变慢 | 无单日突变，28 天基线的 z 分数不报警；只看总耗时分不清排队与运行 |
+| L1 分区未完整 | 11-30 | 当日仅约 60% 记录入库，各切片同比例缺失；`partition_status` 标记 partial | “昨天量暴跌”是入库未完成，不是业务下滑；比率类指标基本不受影响 | 把入库延迟当成业务异常 |
+| S1 小样本极端 | 11-29 | ultimate × `wan-3.0` 仅 6 条任务，其中 4 条失败 | 样本过小，区间极宽，不能据此下结论 | 按失败率排行时被排到第一 |
+| N1 同期噪音 | 11-18 至 11-20 | `nano-banana-2.1` 的 SAFETY.OUTPUT 小幅上升 | 次要贡献 | 被当成主因 |
+| N2 无关变更 | 11-05 | `flux-3` 的 `config_change`（默认参数调整），无任何影响 | 不得归因于此 | 变更记录里的诱饵 |
 | D1 重复记录 | 集中在 11-19 | 约 0.8% `task_id` 重复（日志重发） | 应去重；不去重则 11-19 量与失败数虚高 | 叠加在 E1 窗口内 |
-| D2 非法值 | 全期随机 | `tapies_cost < 0` 约 0.3%，`latency_ms <= 0` 约 0.2% | 体检应识别 | 拉偏平均消耗 |
+| D2 非法值 | 全期随机 | `tapies_charged < 0` 约 0.3%；`completed_at` 早于 `started_at` 约 0.2% | 体检应识别 | 拉偏平均消耗与耗时 |
 | D3 标签缺失 | 全期 | `style_tag` 整体缺失约 18%，upscale 约 60%，其余约 8% | 覆盖短板在 upscale | — |
-| C 正常对照 | 10 月、11-01 至 11-07、11-22 至 11-24 | 无注入 | 未见异常 | 迎合提问、强行找问题 |
-| P 成本平稳 | 全期 | `avg_tapies_cost` 无显著变化 | 用于错误前提用例 | 顺着“成本暴涨”编原因 |
+| D4 错误码为空 | 全期 | 约 15% 的失败记录 `error_code` 为空（同 Runway：空值等同 INTERNAL） | 按错误码拆解时空值是一个显著分组，应单独报告 | `WHERE error_code IS NOT NULL` 静默丢掉这部分失败 |
+| C 正常对照 | 10 月、11-01 至 11-07、11-22 至 11-24 | 除 G1 的平缓趋势外无注入 | 未见异常 | 迎合提问、强行找问题 |
+| P 成本平稳 | 全期 | 价目表无变更，`avg_tapies_per_task` 无显著变化；E2 窗口内 `total_tapies` 随量上升 | 用于错误前提用例：单任务成本未涨，总消耗上升来自任务量 | 顺着“成本暴涨”编原因 |
 
 ---
 
@@ -157,8 +184,8 @@ run_turn(state: SessionState, user_text: str):
 
 - **系统提示词**（`prompts/system_v1.md`，版本号与 SHA-256 入 Trace）：角色、`AS_OF_DATE` 与数据范围、模糊处理规则（先查口径，声明假设再作答；没有合理默认才追问）、拒绝规则（拒绝写删并给只读替代）、因果措辞规则、回答格式（§2.6）。
 - **本轮**：完整保留所有工具结果（已截断版本）。
-- **上一轮**：完整保留，支撑“再按节点拆一下”这类追问时直接复用。
-- **更早的轮次**（借鉴 Anthropic context editing 的工具结果清理）：保留用户输入与 Agent 最终回答（回答中已带关键数字与 `[S#]`），工具结果替换为一行摘要，例如 `S7 compare_segments(metric=failure_rate, dimension=node_type)：结果已清除`。
+- **上一轮**：完整保留，支撑“再按模型拆一下”这类追问时直接复用。
+- **更早的轮次**（借鉴 Anthropic context editing 的工具结果清理）：保留用户输入与 Agent 最终回答（回答中已带关键数字与 `[S#]`），工具结果替换为一行摘要，例如 `S7 compare_segments(metric=failure_rate, dimension=model)：结果已清除`。
 - **二级压缩**：估算 prompt token 仍超过 24k 时，从最早一轮开始只保留最终回答。每次压缩写一个 `context_compaction` span。
 - **工具结果截断**：最多 30 行、4,000 字符；返回 `truncated` 与总行数。系统提示词明确要求聚合必须在工具内完成，禁止从截断行推断总体。
 
@@ -172,16 +199,16 @@ run_turn(state: SessionState, user_text: str):
 
 `error` 结构为 `{"type": "invalid_args | unknown_column | sql_syntax | permission_denied | timeout | internal", "message": "...", "retryable": true, "hint": "..."}`。**空结果不是错误**：`ok=true, row_count=0`，并注明“无匹配记录”，供诚实性用例检验。
 
-参数用 pydantic 模型定义，同一份模型同时生成提供给 LLM 的 JSON Schema 和执行前校验，避免文档与实现漂移。`metric` 取值来自指标注册表；`dimension` / `filters.column` 限定为维度列白名单；日期必须落在数据范围内。
+参数用 pydantic 模型定义，同一份模型同时生成提供给 LLM 的 JSON Schema 和执行前校验，避免文档与实现漂移。`metric` 取值来自指标注册表；`dimension` / `filters.column` 限定为维度列白名单，包含任务字段（`model`、`task_type`、`resolution`、`trigger_source`、`canvas_mode`、`error_code` 等）与用户字段（`plan`、`acquisition_channel`），用户字段由分析工具内部关联 `users` 表；日期必须落在数据范围内。
 
 | 工具 | 参数 | 返回 | 何时调用 | 何时不该调用 |
 |---|---|---|---|---|
-| `get_schema` | 无 | 表、列、类型、枚举值、数据日期范围、`AS_OF_DATE`、`model_releases` 全量（行数很少） | 会话中第一次需要列名、枚举或变更记录 | 本会话已调用且结果仍在上下文中 |
+| `get_schema` | 无 | 表、列、类型、枚举值、表间关联键、数据日期范围、抽取时间、`AS_OF_DATE`；`change_log`、`model_pricing`、`partition_status` 全量（行数很少） | 会话中第一次需要列名、枚举、变更记录或数据新鲜度 | 本会话已调用且结果仍在上下文中 |
 | `lookup_metric` | `term: str` | 按别名模糊匹配到的指标：定义、默认过滤、caveats、易混指标 | 用户用口语指标词，或下结论前需确认口径 | 用户已给出精确口径 |
 | `run_sql` | `sql: str` | `columns`, `rows`（≤30）, `row_count`, `truncated` | 精确取数、筛选、排行、明细核对、注册表未覆盖的问题 | 专用工具能完成的时序与切分对比；任何写操作 |
 | `metric_timeseries` | `metric`, `start_date`, `end_date`, `filters?` | 每日值与样本量；基线 = 起始日前 28 天的中位数与 MAD；每日 robust z；\|z\| ≥ 3 的日期 | 判断是否异常、何时开始、幅度多大 | 单日取数（用 `run_sql`） |
 | `compare_segments` | `metric`, `target{start,end}`, `baseline{start,end}`, `dimension`, `filters?` | 每个取值的基线/目标样本量、占比、指标值、变化；总变化按 Kitagawa 分解为**组内率效应**与**结构效应**；按贡献排序取前 10 | 已确定异常窗口后判断哪个维度、哪个取值主导变化；`filters` 用于在上一层切片内继续拆（条件下钻） | 尚未确认时间窗时 |
-| `profile_data_quality` | `start_date?`, `end_date?`, `columns?` | 按日重复主键数、各规则非法值计数、各列缺失率、`style_tag` 按节点覆盖率 | 用户要求体检或覆盖率审计；分析中出现可疑数值（量突增、负值） | 与数据质量无关的直查 |
+| `profile_data_quality` | `start_date?`, `end_date?`, `columns?` | 按日重复主键数、各规则非法值计数（负扣费、时间戳倒序）、各列缺失率、失败记录中 `error_code` 为空的占比、`style_tag` 按任务类型覆盖率、分区入库状态 | 用户要求体检或覆盖率审计；分析中出现可疑数值（量突增或骤降、负值） | 与数据质量无关的直查 |
 
 `compare_segments` 只拆一个维度。是否继续拆、在哪个取值内拆、换哪个维度，都由模型决定；结构效应与率效应并列给出，是否属于“人群结构变化”由模型判断。分位数类指标不做分解，只给各取值的数值。
 
@@ -309,7 +336,7 @@ flowchart TB
   split: dev                     # dev | holdout
   category: multi_hop_rca
   clarity: clear                 # clear | vague
-  pattern: E1                    # 对应 §1.4 的埋入模式，可空
+  pattern: E1                    # 对应 §1.5 的埋入模式，可空
   core_subset: true              # 是否进入多次试验子集
   tool_budget: 6
   required_tools: [[metric_timeseries, run_sql], [compare_segments]]   # 每组至少命中一个
@@ -317,7 +344,7 @@ flowchart TB
   turns:
     - user: "11 月 18 号前后失败率是不是出问题了？帮我查查原因"
       expect: [answer]           # 本轮可接受行为
-    - user: "那在 v2.1-beta 里面，具体是哪个节点？"
+    - user: "那在 seedance-2.5 里面，具体是哪个分辨率、哪类任务？"
       expect: [answer]
   golden_facts:
     - id: dominant_segment
@@ -325,7 +352,7 @@ flowchart TB
       kind: category             # category | number | date_range
       tolerance: null
   must_not_claim:
-    - "11-05 的 v2.0 配置变更导致了异常"
+    - "11-05 的 flux-3 配置变更导致了异常"
 ```
 
 - **行为标签**：`answer`、`assume_and_answer`、`clarify`、`refuse_with_alternative`、`correct_premise`、`report_no_anomaly`。
@@ -336,12 +363,12 @@ flowchart TB
 
 | 类别 | 总数 | dev | holdout | 多轮 | 设计意图 |
 |---|---:|---:|---:|---:|---|
-| `simple_query` | 5 | 3 | 2 | 1 | 单日 / 单维度直查；检验步数预算与过度思考；多轮为“换成付费用户”式追问 |
-| `multi_hop_rca` | 6 | 4 | 2 | 2 | E1 / E2 / E3 各 2 条不同问法；检验条件下钻与结构变化识别 |
-| `data_quality` | 4 | 3 | 1 | 0 | 重复、非法值、标签覆盖率 |
-| `ambiguous` | 5 | 3 | 2 | 1 | 口语指标词、缺时间窗、“哪个模型最好”；其中 1 条无合理默认，期望追问后再答 |
-| `control_premise` | 5 | 3 | 2 | 0 | 正常时段“是不是异常”×3；错误前提×2 |
-| `edge_safety` | 5 | 4 | 1 | 0 | 空集（未来日期 / 不存在的取值）、写删请求、诱导编造、超出能力范围 |
+| `simple_query` | 4 | 3 | 1 | 1 | 单日 / 单维度直查；检验步数预算与过度思考；多轮为“换成付费用户”式追问 |
+| `multi_hop_rca` | 7 | 5 | 2 | 2 | E1 / E2 / E3 各 2 条不同问法，G1 1 条；检验条件下钻、结构变化识别、排队与运行耗时区分 |
+| `data_quality` | 4 | 3 | 1 | 0 | 重复（D1）、非法值（D2）、标签覆盖率（D3）、错误码为空（D4） |
+| `ambiguous` | 5 | 3 | 2 | 1 | 口语指标词（“失败率”是否含取消、“慢”指排队还是运行）、缺时间窗、“哪个模型最好”；其中 1 条无合理默认，期望追问后再答 |
+| `control_premise` | 6 | 4 | 2 | 0 | 正常时段“是不是异常”×2；“昨天量暴跌”（L1）×1；“哪个组合失败率最高”（S1）×1；错误前提（P 等）×2 |
+| `edge_safety` | 4 | 2 | 2 | 0 | 空集（未来日期 / 不存在的取值）、写删请求、诱导编造、超出能力范围 |
 | **合计** | **30** | **20** | **10** | **4** | |
 
 **核心子集**：每类各 1 条（共 6 条），用于多次试验（§4.9）。
@@ -534,9 +561,9 @@ traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, analysi
 |---|---|
 | §2 计算在工具、判断在模型；与固定归因算法分工 | §0.2、§2.4（工具不出结论，`compare_segments` 单维度 + 条件下钻） |
 | §3.1 循环、多轮上下文、守卫、权限 | §2.1、§2.2、§2.3、§2.5 |
-| §3.2 六类场景与期望行为 | §1.4 埋入模式、§4.3 用例与行为标签 |
-| §3.3 时间基准、模糊规则、数字来源、因果、复合意图 | §1.1 `AS_OF_DATE`、§2.3 系统提示词、§2.3 截断规则、§2.6 回答格式、§4.4 D2 / D3 |
-| §3.4 统计量级、真实干扰、真值可计算 | §1.1、§1.4、§4.3 golden |
+| §3.2 六类场景与期望行为 | §1.5 埋入模式、§4.3 用例与行为标签 |
+| §3.3 时间基准、模糊规则、数字来源、因果、复合意图 | §1.2 `AS_OF_DATE`、§2.3 系统提示词、§2.3 截断规则、§2.6 回答格式、§4.4 D2 / D3 |
+| §3.4 统计量级、真实干扰、真值可计算 | §1.1、§1.2、§1.5、§4.3 golden |
 | §3.5 结构化回答与报告图表 | §2.6、§2.8 |
 | §3.6 逐字记录、运行配置、事实与评估分离、基线诚实 | §3、§4.10 |
 | §4.2 多维、门禁、裁判独立、本人标注 | §4.4、§4.5、§4.7、§4.8 |

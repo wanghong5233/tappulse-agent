@@ -31,7 +31,7 @@
 | **方向 1：原始流水异常检测 + 数据质量检查小结** | 高（DS 高频本职） | 强：先查全局异常窗口，再按结果动态下钻细分维度或触发脏数据体检 | **极高**：本地 SQLite 具备确定性真值，可做代码级数值/结论核验，天然抓幻觉 | **低**：零外部依赖，确定性种子可 100% 复现 | **强候选** |
 | **方向 2：刷 TapNow/TapTV 社区一周作品 + 总结 + 人群偏好图** | 极高 | 中偏弱：易退化为“抓取 → 聚合 → 画图”线性脚本 | **低**：TapTV（`app.tapnow.ai/#/home/taptv`）为前端 SPA 且细节需登录，无公开人群画像字段；主观“值得学习”缺客观真值 | **高**：反爬/登录阻塞，难复现 | 淘汰 |
 | **方向 3：标签体系覆盖率（自取数 + 自定口径 + 出报告）** | 高（DS 核心日常） | 中强：需先查表结构与口径字典，再分层算覆盖率并识别覆盖短板 | **高**：口径声明、覆盖率数字、短板定位均可精确核验 | **低**：本地表可控 | **可与方向 1 融合** |
-| **方向 4：自拟（将方向 1 + 方向 3 融合为 TapNow 创作引擎流水诊断、异常归因与标签口径审计 Agent）** | **极高**（直接采用 TapNow 真实业务实体：`canvas_mode`、`app_type`、`tapies_cost`、`style_tag`、错误码） | **极强**：简单直查 1 步收敛；异常归因走「检测突变 → 多维下钻 → 排除脏数据」；模糊提问先查语义口径字典；越权/空集硬拒答 | **极高**：一套数据源同时覆盖 5 类正交场景（简单直查 / 多跳归因 / 数据与标签体检 / 模糊口径 / 边界安全），天然暴露多样负样本，极利于任务二分层分析与改后复评 | **低**：全本地确定性构建，不碰付费 API/爬虫 | **推荐首选** |
+| **方向 4：自拟（将方向 1 + 方向 3 融合为 TapNow 创作引擎流水诊断、异常归因与标签口径审计 Agent）** | **极高**（直接采用 TapNow 真实业务实体：画布模式、多模型与供应商、Tapies 计费、套餐、风格标签、错误码） | **极强**：简单直查 1 步收敛；异常归因走「检测突变 → 多维下钻 → 排除脏数据」；模糊提问先查语义口径字典；越权/空集硬拒答 | **极高**：一套数据源同时覆盖 5 类正交场景（简单直查 / 多跳归因 / 数据与标签体检 / 模糊口径 / 边界安全），天然暴露多样负样本，极利于任务二分层分析与改后复评 | **低**：全本地确定性构建，不碰付费 API/爬虫 | **推荐首选** |
 
 > **收敛建议**：选 **方向 4（方向 1 + 方向 3 的 TapNow 业务化融合）**。既 100% 贴近原题给出的 DS 本职场景与 TapNow 真实产品概念，又规避了方向 2 爬虫不可复现、无客观真值的致命坑，为任务二保留最大发挥空间。
 
@@ -75,6 +75,18 @@
 | **Anthropic context editing（工具结果清理）** | 长会话中清除旧的工具结果，保留对话主干 | 多轮会话的上下文压缩策略 | 实现简单、行为确定，Trace 中可完整回放 |
 | **RAGAS faithfulness** | 把回答拆成逐条论断，逐条核对是否被上下文支持 | Judge A 的 reference-free 依据核验 | 逐条核验比整体打分更可解释、更易校准 |
 | **Wilson 区间 / 精确 McNemar / 配对 bootstrap** | 小样本比例区间；配对二分类翻转检验；配对均值差区间 | 分层通过率与改前改后对比 | 每层只有 5–6 条样本，正态近似不可靠 |
+
+### 3.5 数据层：评测数据怎么造、怎么保证真实
+
+题目不提供数据，真实产品数据也拿不到；更关键的是，评测需要**已知标准答案**，真实数据没有。调研结论：业界评测数据分析 Agent 的标准做法就是「真实表结构 + 合成行数据 + 按数学模型埋入已知规律」。
+
+| 来源 | 做法 | 我们借鉴什么 |
+|---|---|---|
+| **InsightBench**（ServiceNow，ICLR 2025，[arXiv 2407.06423](https://arxiv.org/html/2407.06423)） | 评测业务分析 Agent：取 ServiceNow 真实表结构，合成 100 份数据集；在可控列上用数学模型埋规律（如工单解决时长随开单日线性增长），其余列从合理取值中随机采样；为每份数据配标准答案 notebook | 整体范式：真实结构 + 合成行 + 数学模型埋规律 + 真值由分析代码算出 |
+| **Squeeze**（ISSRE 2019，[NetManAIOps/Squeeze](https://github.com/NetManAIOps/Squeeze)）/ **RiskLoc**（[shaido987/riskloc](https://github.com/shaido987/riskloc)） | 多维根因定位数据集：在维度组合上注入根因，真值写入 `injection_info.csv`；注入遵循涟漪效应（根因切片的变化按原有比例传导到其所有子切片），叶子取值用重尾分布并混入零值 | 注入方式与真值登记；重尾分布与零值让定位更难、更接近真实 |
+| **TapNow 官方文档与定价页**（[changelog](https://docs.tapnow.ai/en/docs/changelog)、[Tapies](https://docs.tapnow.ai/en/docs/account/manage-tapies-and-plans)、[pricing](https://app.tapnow.ai/pricing)） | 多模型聚合（Seedance 2.5、Kling O3、Nano Banana 2.1、Wan 3.0、MiniMax H3、FLUX 3 等）；Tapies 按模型 × 分辨率 × 时长 × 出图数计费（如 Seedance 2.5 480p 每秒 20 Tapies）；套餐决定并发上限；Seedance 草稿模式 480p 转 1080p 成片；画布手动与 Agent 代发两种入口 | 模型与供应商维度、计费公式、套餐与排队机制、发起方式维度。纠正了初稿中“自研模型 v1.5 / v2.0 / v2.1-beta”的不实设定 |
+| **Runway 任务 API**（[task failures](https://docs.dev.runwayml.com/errors/task-failures/)）/ **Replicate 预测对象**（[HTTP API](https://replicate.com/docs/reference/http)） | Runway 状态：PENDING / THROTTLED / RUNNING / SUCCEEDED / FAILED / CANCELLED；错误码 `SAFETY.INPUT.*` / `SAFETY.OUTPUT.*` / `ASSET.INVALID` / `THIRD_PARTY.UNAVAILABLE` / `INTERNAL`（可能为空）；`SAFETY.INPUT` 不退款。Replicate 记录 `created_at` / `started_at` / `completed_at` 与 `predict_time` | 状态与错误码体系、退款规则、三段时间戳（拆出排队与运行耗时）。纠正了初稿中调用第三方 API 不可能出现的 `OOM` |
+| **BurstGPT**（Azure 上 121 天真实 LLM 请求流量，[HPMLL/BurstGPT](https://github.com/HPMLL/BurstGPT)）/ **DiffusionDB**（200 万条真实 Stable Diffusion 生成记录，[poloclub/diffusiondb](https://github.com/poloclub/diffusiondb)） | 真实请求时间戳、失败请求、用户哈希与 NSFW 分数 | 只参考分布形状（用户活跃重尾、日内与周周期、突发），不导入数据：领域不同、缺错误码与计费字段、本身也没有标准答案 |
 
 ---
 
