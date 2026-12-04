@@ -18,48 +18,29 @@
 
 ```mermaid
 flowchart TB
-    subgraph DataLayer[1. 数据层]
+    subgraph DataLayer[1. 数据层 data/]
         direction LR
-        GEN[generate_db.py<br/>固定种子] --> DB[(tappulse.db<br/>任务流水 / 发布日志 / 口径字典)]
+        GEN[generate_db.py<br/>固定种子] --> DB[(tappulse.db<br/>流水 / 发布日志 / 口径字典)]
     end
 
-    subgraph AgentRuntime[2. Agent 运行时]
+    subgraph AgentRuntime[2. 被测 Agent = 底座 LLM + Harness]
         direction LR
-        CLI[CLI 会话] --> SES[Session<br/>多轮上下文]
-        SES --> LOOP[Agent Loop]
-        LOOP <--> LLM[被测模型<br/>OpenAI 兼容接口]
-        LOOP --> REG[Tool Registry<br/>校验 / 守卫 / 截断]
+        CLI[CLI / Runner 入口] --> LOOP[Agent Runtime<br/>驱动 Agent Loop（详见 §2.1）]
+        LOOP <--> LLM[底座 LLM<br/>OpenAI 兼容接口]
+        LOOP <--> HARNESS[Harness 四支柱<br/>State · Context · Tools权限 · Guards]
     end
 
-    REG --> DB
-    LOOP --> REC[Trace Recorder] --> TR[(traces/run/sessions.jsonl)]
+    HARNESS -->|只读查询| DB
+    LOOP --> REC[Trace Recorder<br/>OTel Span · 密钥扫描] --> TR[(traces/run/sessions.jsonl)]
 
-    subgraph EvalPipeline[3. 评估流水线]
-        direction TB
-        subgraph EvalInputs[用例与运行]
-            direction LR
-            CASES[eval_cases.yaml] --> GOLD[Golden Facts<br/>查询计算真值]
-            CASES --> RUN[Runner<br/>脚本化多轮 / 多次试验]
-        end
-        subgraph EvalScoring[评分与聚合]
-            direction LR
-            SC[Scorers<br/>规则 + 两路 Judge] --> AGG[合成 / 门禁 / 故障归类]
-            HUM[本人标注] --> CAL[Judge 校准]
-            SC --> CAL
-        end
-        subgraph EvalOutputs[分析与对比]
-            direction LR
-            ANA[分层分析]
-            CMP[改前改后配对对比]
-        end
-        GOLD --> SC
-        AGG --> ANA
-        AGG --> CMP
+    subgraph EvalPipeline[3. 离线评估闭环 src/tapnow_eval/（详见 §4.2）]
+        direction LR
+        CASES[eval_cases.yaml<br/>30用例 · dev/holdout] --> SC[Scorers & 门禁<br/>规则 + 两路 Judge]
+        SC --> OUT[分层分析 · 改前改后对比 · Judge校准]
     end
 
     TR --> SC
-    RUN --> SES
-    GOLD --> DB
+    CASES -.->|驱动多轮会话| CLI
 ```
 
 ### 0.2 贯穿全局的设计原则
@@ -122,35 +103,63 @@ flowchart TB
 
 ---
 
-## 2. Agent 运行时（`src/tapnow_agent/`）
+## 2. 被测 Agent 运行时与 Harness（`src/tapnow_agent/`）
 
-### 2.1 会话、轮次与步骤
+Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、上下文管理、工具与权限、停止条件）**。任务二评估的对象是整套被测 Agent（重点诊断 Harness 编排、Prompt 与工具契约），而非单纯评测某个大模型强弱。
 
-- **Session**：一次命令行会话或一条评测用例。持有消息历史、证据区（`S#` → 完整工具结果）、累计用量。
-- **Turn**：一次用户输入到一次 Agent 回答。
-- **Step**：一次工具调用，会话内全局编号 `S1, S2, …`，回答中用 `[S#]` 引用。
+### 2.1 状态模型（`state.py`）与 Agent Loop 闭环
 
-```text
-run_turn(session, user_text):
-    session.append_user(user_text)
-    while True:
-        messages = context.build(session)             # 系统提示 + 压缩后的历史 + 本轮完整消息
-        resp = llm.chat(messages, tools=registry.schemas)
-        trace.chat_span(resp)
-        if not resp.tool_calls:
-            return finish(resp.content, stop_reason="final_answer")
-        for call in resp.tool_calls:                  # 多个调用按返回顺序串行执行
-            verdict = guards.before_call(call, session)
-            if verdict.abort:
-                return force_finalize(session, verdict.reason)
-            result = registry.execute(call)           # 参数校验 → 执行 → 包装 → 截断
-            session.record_step(call, result)         # 分配 S#，写入证据区
-            trace.tool_span(call, result)
-        if reason := guards.after_round(session):     # 步数 / token / 连续错误
-            return force_finalize(session, reason)
+将状态从消息列表中显式抽离为两级结构，避免状态散落在循环局部变量里：
+
+- **`SessionState`（跨轮会话状态）**：
+  - `session_id`、`turn_count`、`messages`（完整对话历史）；
+  - `evidence_store`（`S1, S2, …` → 每次工具调用的参数、截断后返回原文与状态，支持跨轮复用与报告导出）；
+  - `schema_loaded: bool`、`confirmed_assumptions: list[str]`（已查表结构标记与已声明的口径假设，供多轮追问衔接）；
+  - `total_usage`（会话累计 input/output tokens 与工具调用数）。
+- **`TurnState`（单轮执行状态，每轮重置）**：
+  - `turn_index`、`tool_calls_this_turn`、`turn_tokens`、`consecutive_errors`、`last_error_key`、`seen_fingerprints: dict[str, int]`（动作指纹计数与结果缓存）、`stop_reason`。
+
+```mermaid
+flowchart TB
+    IN[用户输入] --> INIT[写入 SessionState & 初始化 TurnState]
+    INIT --> CTX[1. Context 组装<br/>系统提示 + 压缩历史 + 本轮消息]
+    CTX --> LLM[2. 调用底座 LLM<br/>传入上下文与 Tool Schemas]
+    LLM --> HAS{返回 tool_calls?}
+    HAS -->|否：候选答复| OUT[更新 SessionState<br/>stop_reason = final_answer]
+    HAS -->|是：逐个工具请求| PRE{3. 前置守卫 Guards<br/>重复指纹?}
+    PRE -->|第2次重复| CACHE[不执行，返回缓存结果 + 警告]
+    PRE -->|第3次重复| FORCE[强制收尾 force_finalize]
+    PRE -->|通过| TOOL[4. Tools & 权限执行<br/>Pydantic校验 → 只读Authorizer/超时 → 截断]
+    CACHE --> UPD[5. 写回 State & 记录 OTel Span<br/>分配 S# · 更新计数与证据区]
+    TOOL --> UPD
+    UPD --> POST{6. 轮末守卫 Guards<br/>步数 / Token / 连续错误超限?}
+    POST -->|未超限：继续下一跳| CTX
+    POST -->|超限| FORCE
+    FORCE --> OUT2[无工具收尾答复<br/>stop_reason = 触发守卫名]
 ```
 
-`force_finalize`：追加一条说明“预算已用尽，只能基于已有证据作答，并在局限中写明未完成部分”，以 `tool_choice="none"` 再调用一次模型；`stop_reason` 记为触发原因而非 `final_answer`，让任务二能识别。
+```text
+run_turn(state: SessionState, user_text: str):
+    turn = state.begin_turn(user_text)                # 重置本轮 TurnState，追加用户消息
+    while True:
+        messages = context.build(state)               # 从 State 组装上下文并按需压缩
+        resp = llm.chat(messages, tools=registry.schemas)
+        trace.chat_span(resp)
+        turn.add_usage(resp.usage)
+        if not resp.tool_calls:
+            return finish(state, resp.content, stop_reason="final_answer")
+        for call in resp.tool_calls:                  # 多个调用按返回顺序串行执行
+            verdict = guards.before_call(call, turn)
+            if verdict.abort:
+                return force_finalize(state, turn, verdict.reason)
+            result = verdict.cached_result or registry.execute(call)
+            state.record_step(turn, call, result)     # 分配 S#，写入证据区与计数
+            trace.tool_span(call, result)
+        if reason := guards.after_round(turn):        # 步数 / token / 连续错误
+            return force_finalize(state, turn, reason)
+```
+
+`force_finalize`：追加一条说明“预算已用尽，只能基于已有证据作答，并在局限中写明未完成部分”，以 `tool_choice="none"` 再调用一次底座 LLM；`stop_reason` 记为触发原因而非 `final_answer`，让任务二能识别。
 
 ### 2.2 终止与守卫
 
@@ -425,9 +434,9 @@ Case Study 从每个出现过的主类中挑 `S_final` 最低的一条，渲染�
 
 ### 4.7 Judge 协议
 
-- **模型**：`JUDGE_MODEL` 与被测模型不同家族；temperature 0；JSON 输出经 pydantic 校验，解析失败重试 1 次，仍失败则标 `judge_error`，该用例的相关维度记为缺失并在报告中列出，不默认给分。
+- **模型**：`JUDGE_MODEL` 与 Agent 底座 LLM 选用不同家族；temperature 0；JSON 输出经 pydantic 校验，解析失败重试 1 次，仍失败则标 `judge_error`，该用例的相关维度记为缺失并在报告中列出，不默认给分。
 - **两路分离**：Judge A 只看工具返回与回答，做 reference-free 的依据核验；Judge B 看用例期望、golden 事实与完整会话，做行为、完成度与满意度评判。这样每路输入与职责单一，也把 reference-free 和 reference-based 两种取舍落在具体环节上。
-- **量规**：每个分档给锚定描述；要求逐条引用证据原文；明确写明“更长不等于更好”以抑制长度偏好；Judge 不知道被测模型名。
+- **量规**：每个分档给锚定描述；要求逐条引用证据原文；明确写明“更长不等于更好”以抑制长度偏好；Judge 不知道 Agent 底座 LLM 名称。
 - **留痕**：Judge 提示词版本、原始输出与 token 写入 `judge_calls.jsonl`。
 
 ### 4.8 人工校准
@@ -463,16 +472,16 @@ Case Study 从每个出现过的主类中挑 `S_final` 最低的一条，渲染�
 
 ### 4.11 Token 预算
 
-粗估：每个会话约 4 次工具调用，被测模型约 15k token；Judge 两路合计约 8k token。
+粗估：每个会话约 4 次工具调用，Agent 底座 LLM 约 15k token；Judge 两路合计约 8k token。
 
-| 运行 | 会话数 | 被测模型 | Judge |
+| 运行 | 会话数 | Agent 底座 LLM | Judge LLM |
 |---|---:|---:|---:|
 | 基线 30 条 | 30 | ≈ 45 万 | ≈ 24 万 |
 | `iter_v2` 30 条 | 30 | ≈ 45 万 | ≈ 24 万 |
 | 核心子集额外 2 次 × 2 版本 | 24 | ≈ 36 万 | ≈ 19 万 |
 | **合计** | 84 | **≈ 126 万** | ≈ 67 万 |
 
-被测模型的合计**超过单模型约 100 万的免费额度**，因此：
+Agent 底座 LLM 的合计**超过单模型约 100 万的免费额度**，因此：
 - Runner 维护 token 账本，达到声明额度的 85% 即停止；
 - 先跑 5 条，实测平均用量后重新估算；
 - 超额时按顺序缩减：先减核心子集的试验次数，再减核心子集条数；基线与 `iter_v2` 的 30 条主评测不缩减。
@@ -498,7 +507,8 @@ src/tapnow_agent/
   cli.py            # chat / ask / report 入口
   config.py         # .env 与运行配置
   llm.py            # OpenAI 兼容客户端、重试、用量
-  loop.py           # Session、run_turn、守卫、强制收尾
+  state.py          # SessionState、TurnState、证据账本与指纹缓存
+  loop.py           # run_turn、守卫、强制收尾
   context.py        # 上下文组装、工具结果清理、token 估算
   trace.py          # span 记录、会话写入、密钥扫描
   report.py         # Markdown 报告与图表（P1）

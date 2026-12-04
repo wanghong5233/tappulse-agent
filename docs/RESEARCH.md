@@ -95,7 +95,7 @@
 | **Agent 运行时** | **纯 Python 手撸 Agent Loop**（基于 `openai` 官方 SDK 调 DashScope OpenAI 兼容接口） | 不选 LangChain / Google ADK / OpenAI Agents SDK：题面明确鼓励手撸；手写 <200 行完全透明，便于精准植入指纹防循环、只读门禁、分段计时与 OTel 风格 Span 记录，无框架黑盒干扰任务二归因 |
 | **Trace 存储与格式** | **本地 JSONL 文件（内置 OTel GenAI 语义 `spans[]` + 汇总 `metrics`）** | 不部署 Langfuse / Phoenix / Jaeger：面试官无需 Docker 或注册账号即可直接复现与核查 |
 | **评估引擎** | **自写轻量 Python 评估模块**（借鉴 Inspect AI 分层 + Pydantic Evals 确定性 Span 评估器 + 独立 LLM-as-Judge） | 不绑死 Promptfoo/DeepEval：可自由实现硬兜底 Veto Cap、数值溯源正则校验、多切面分位数统计与自定义 CSV/Markdown 导出 |
-| **被测模型 vs 裁判模型** | 阿里百炼双轨：被测 Agent 与 Judge 使用**两个不同的、当前账号仍有新人免费额度的模型**，Judge 优先选非千问家族（见 §6 风险 1、4） | 题面不评模型强弱；轻量被测模型更易暴露真实 Agent 缺陷；不同家族 Judge 降低同源盲点，再辅以人工标注校准 |
+| **Agent 底座 LLM vs 裁判模型** | 阿里百炼双轨：被测 Agent 底座 LLM 与 Judge 使用**两个不同的、当前账号仍有新人免费额度的模型**，Judge 优先选非千问家族（见 §6 风险 1、4） | 题面不评模型强弱，评测对象是整套 Agent（Model + Harness）；轻量底座模型更易暴露 Harness/Prompt 缺陷；不同家族 Judge 降低同源盲点，再辅以人工标注校准 |
 
 ---
 
