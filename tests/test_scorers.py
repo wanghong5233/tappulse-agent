@@ -352,7 +352,10 @@ def test_judge_retries_once_on_bad_json_then_succeeds(tmp_path: Path) -> None:
     view = SessionView(make_record([("q", "a")], []))
     result = runner.judge_c(view)
     assert result is not None and result.reaction == "retry"
-    lines = [json.loads(x) for x in (tmp_path / "judge_calls.jsonl").read_text().splitlines()]
+    lines = [
+        json.loads(x)
+        for x in (tmp_path / "judge_calls.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     assert [e["parsed_ok"] for e in lines] == [False, True]
     assert "无法解析" in llm.calls[1]["messages"][-1]["content"]
 
