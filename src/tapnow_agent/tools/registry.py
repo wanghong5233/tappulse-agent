@@ -60,8 +60,8 @@ class ToolResult:
     error: dict[str, Any] | None
     executed_sql: list[str]
 
-    def envelope(self, step_id: str) -> dict[str, Any]:
-        return {
+    def envelope(self, step_id: str, warning: str | None = None) -> dict[str, Any]:
+        env: dict[str, Any] = {
             "step_id": step_id,
             "ok": self.ok,
             "data": self.data,
@@ -69,10 +69,14 @@ class ToolResult:
             "truncated": self.truncated,
             "error": self.error,
         }
+        if warning:
+            env["warning"] = warning
+        return env
 
-    def to_text(self, step_id: str) -> str:
+    def to_text(self, step_id: str, warning: str | None = None) -> str:
         """The exact text the model sees as the tool message."""
-        return json.dumps(self.envelope(step_id), ensure_ascii=False, separators=(",", ":"))
+        env = self.envelope(step_id, warning)
+        return json.dumps(env, ensure_ascii=False, separators=(",", ":"))
 
 
 @dataclass(frozen=True)

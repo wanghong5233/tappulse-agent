@@ -13,12 +13,10 @@
 
 ## 当前阶段
 
-**M1 · 架构打磨与 API 探活**（PRD 已定稿；ARCHITECTURE 完整初稿已写，正在逐节评审）。
+**M2 · 任务一实现**（PRD、ARCHITECTURE 已定稿；数据生成、6 个工具、Agent 循环、状态、上下文与 Trace 已实现并通过假 LLM 单测）。
 
-- **待确认 / 阻塞**：
-  1. `docs/ARCHITECTURE.md` 四节均已逐节评审修订（数据层、Agent 运行时、Trace、评估流水线），待你对 §3–§4 修订做最后确认；
-  2. 本地 `.env` 填入百炼 API Key，确定 Agent 底座模型与两个不同家族的 Judge 模型，实测工具调用、`tool_choice="none"`、思考模式与 `seed` 的兼容性。
-- **下一步**：架构评审通过且 API 探活成功后，进入 **M2（数据生成 + 6 工具 + Agent Loop + Trace + 假 LLM 单测）**。
+- **待确认 / 阻塞**：本地 `.env` 填入百炼 API Key，确定 Agent 底座模型与两个不同家族的 Judge 模型；真实调用尚未发生，工具调用、`tool_choice="none"`、思考模式与 `seed` 的兼容性待实测。
+- **下一步**：系统提示词与命令行入口（S4），随后真实 API 冒烟；评测用例与评估流水线（S5–S8）。
 
 ## 后续主干路线
 
