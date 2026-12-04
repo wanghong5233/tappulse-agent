@@ -13,12 +13,13 @@
 
 ## 当前阶段
 
-**M1 · 方案确认与 API 探活**（M0 工程骨架、独立 Git、Rule/Skill、审计打包脚本与 `docs/` 建档已完成）。
+**M1 · 架构打磨与 API 探活**（PRD 已定稿；ARCHITECTURE 完整初稿已写，正在逐节评审）。
 
 - **待确认 / 阻塞**：
-  1. 确认 `docs/PRD.md` 与 `docs/ARCHITECTURE.md` 中的选题、5 工具集与 4 维评估方案；
-  2. 本地 `.env` 填入阿里百炼 API Key 并验证 Function Calling 连通。
-- **下一步**：确认方案并跑通 API 探活后，进入 **M2（仿真 SQLite 库 + 手撸 Agent Loop + 5 工具 + Trace Logger + 单测）**。
+  1. 逐节评审 `docs/ARCHITECTURE.md`（数据层埋入模式、6 工具契约、Trace 结构、四维评分与门禁、迭代协议）；
+  2. 本地 `.env` 填入百炼 API Key，确认被测模型与 Judge 模型（不同家族）在控制台均有免费额度，并实测工具调用、多工具调用与思考模式的兼容性；
+  3. 被测模型 token 粗估约 126 万，超过单模型约 100 万额度，需按首批 5 条实测用量调整核心子集试验规模。
+- **下一步**：架构评审通过且 API 探活成功后，进入 **M2（数据生成 + 6 工具 + Agent Loop + Trace + 假 LLM 单测）**。
 
 ## 后续主干路线
 

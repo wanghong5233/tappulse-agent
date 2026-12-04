@@ -65,6 +65,17 @@
 | **Pydantic Evals (Agentic Evaluators)** ([pydantic.dev/docs/ai/evals/evaluators/agentic](https://pydantic.dev/docs/ai/evals/evaluators/agentic/)) | 基于 OTel Span 树的确定性轨迹评估器：`ToolCorrectness`（工具覆盖）、`TrajectoryMatch`（顺序/路径）、`ArgumentCorrectness`（参数合法）、`MaxToolCalls / MaxModelRequests`（预算纪律，默认将失败调用计入预算） | 不引入 `pydantic-ai` + `logfire` 重栈 | 直接在 `src/tapnow_eval/` 用纯 Python 复现这套基于 Trace Span 的 4 项确定性规则评估器 |
 | **UK AISI Inspect AI** ([vdf.ai 2026 Eval Comparison](https://vdf.ai/blog/llm-evaluation-tools/)) & **Promptfoo** | Inspect 将评估解耦为 `Dataset → Solver(Agent) → Scorer`；Promptfoo 强调声明式用例集与回归对比 | 不引入外部 CLI 框架 | 借鉴 `Dataset / Runner / Scorer / Report` 四层清晰解耦，保证同一套代码无缝跑 `baseline_v1` 和 `iter_v2` 回归对比 |
 
+### 3.4 架构阶段补充借鉴
+
+| 来源 | 机制 | 用在哪里 | 为什么不自己发明 |
+|---|---|---|---|
+| **Kitagawa 分解 / shift-share 分析**（人口统计与经营分析的标准方法） | 两期比率之差 = 组内率变化贡献 + 结构占比变化贡献 | `compare_segments` 同时给出率效应与结构效应，让 Agent 有依据区分“质量退化”与“人群结构变化”（辛普森效应） | 方法成熟、可解释，两项之和严格等于总变化，便于单测 |
+| **Adtributor**（Bhagwan et al., NSDI 2014）等多维根因定位算法 | 枚举维度按贡献度与意外度排序 | 作为“固定算法能做什么”的参照，界定 Agent 的增量价值（PRD §2），不直接实现 | 说明清楚分工，比假装 Agent 在单次切分上更强更诚实 |
+| **SQLite `set_authorizer` / `set_progress_handler`**（Python 标准库） | 引擎层按操作类型放行或拒绝；按虚拟机指令计数中止长查询 | 只读 SQL 的权限边界与超时 | 正则 / 关键字黑名单可被语法变形绕过，引擎层判定不会；零新增依赖 |
+| **Anthropic context editing（工具结果清理）** | 长会话中清除旧的工具结果，保留对话主干 | 多轮会话的上下文压缩策略 | 实现简单、行为确定，Trace 中可完整回放 |
+| **RAGAS faithfulness** | 把回答拆成逐条论断，逐条核对是否被上下文支持 | Judge A 的 reference-free 依据核验 | 逐条核验比整体打分更可解释、更易校准 |
+| **Wilson 区间 / 精确 McNemar / 配对 bootstrap** | 小样本比例区间；配对二分类翻转检验；配对均值差区间 | 分层通过率与改前改后对比 | 每层只有 5–6 条样本，正态近似不可靠 |
+
 ---
 
 ## 4. 既往个人笔记与实战教训迁移
