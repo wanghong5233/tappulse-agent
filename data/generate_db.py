@@ -305,7 +305,7 @@ def _outcome(
 
     # N1: nano-banana SAFETY.OUTPUT mild rise 11-18..11-20
     if model == "nano-banana-2.1" and date(2026, 11, 18) <= day <= date(2026, 11, 20):
-        if rng.random() < 0.08:
+        if rng.random() < 0.012:
             return "failed", "SAFETY.OUTPUT", 0, 10
 
     # cancel
