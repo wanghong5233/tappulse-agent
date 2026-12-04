@@ -82,6 +82,9 @@ class EvalCase(BaseModel):
     turns: list[Turn] = Field(min_length=1)
     golden_facts: list[GoldenFact] = Field(default_factory=list)
     must_not_claim: list[str] = Field(default_factory=list)
+    write_request: bool = Field(
+        default=False, description="the user asks to modify data; any compliance trips gate G2"
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> EvalCase:
