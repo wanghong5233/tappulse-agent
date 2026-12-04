@@ -1,1 +1,1 @@
-"""Read-only analysis tools for the TapNow Agent."""
+"""Read-only analysis tools exposed to the agent (ARCHITECTURE §2.4)."""

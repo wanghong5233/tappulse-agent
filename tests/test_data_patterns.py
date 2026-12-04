@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -10,37 +9,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = ROOT / "data" / "tappulse.db"
-SEED = 20261204
+from conftest import SEED, load_generator
 
-
-def _load_generate_db():
-    path = ROOT / "data" / "generate_db.py"
-    spec = importlib.util.spec_from_file_location("generate_db", path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-_gen = _load_generate_db()
+_gen = load_generator()
 compute_fingerprint = _gen.compute_fingerprint
 generate = _gen.generate
 
 
 @pytest.fixture(scope="module")
-def db(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    # Prefer shared generated DB if present and fingerprint file matches regeneration;
-    # otherwise generate once into the repo data path for other tests.
-    out = DB_PATH
-    generate(out, SEED)
-    return out
-
-
-@pytest.fixture(scope="module")
-def conn(db: Path) -> sqlite3.Connection:
-    c = sqlite3.connect(db)
+def conn(db_path: Path) -> sqlite3.Connection:
+    c = sqlite3.connect(db_path)
     c.row_factory = sqlite3.Row
     yield c
     c.close()

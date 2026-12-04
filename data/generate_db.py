@@ -159,7 +159,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
             "flux-3",
             "default_params",
             None,
-            "N2 bait: unrelated config tweak with no metric impact",
+            "调整 flux-3 默认采样参数",
         ),
         (
             "chg_002",
@@ -168,7 +168,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
             "seedance-2.5",
             "1080p",
             30.0,
-            "E1: gray rollout of seedance-2.5 1080p to 30% users",
+            "seedance-2.5 1080p 灰度开放给 30% 用户",
         ),
         (
             "chg_003",
@@ -177,7 +177,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
             "seedance-2.5",
             "1080p",
             0.0,
-            "E1: rollback of seedance-2.5 1080p gray rollout",
+            "seedance-2.5 1080p 灰度回滚",
         ),
     ]
     conn.executemany(

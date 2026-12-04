@@ -164,10 +164,34 @@ METRIC_GLOSSARY: list[MetricDef] = [
         "SUM(CASE WHEN style_tag IS NOT NULL AND style_tag != '' THEN 1 ELSE 0 END)",
         "COUNT(*)",
         "dedupe_task_id",
-        "upscale 覆盖率显著更低",
+        "",
         None,
     ),
 ]
+
+
+METRIC_KEYS: tuple[str, ...] = tuple(m.metric_key for m in METRIC_GLOSSARY)
+
+_MS_PER_DAY = 86_400_000
+_TOTAL_MS = f"(julianday(completed_at) - julianday(created_at)) * {_MS_PER_DAY}"
+_QUEUE_MS = f"(julianday(started_at) - julianday(created_at)) * {_MS_PER_DAY}"
+_RUN_MS = f"(julianday(completed_at) - julianday(started_at)) * {_MS_PER_DAY}"
+
+# Row filters applied on top of task_id de-duplication; mirrors `default_filters` in the glossary.
+ROW_FILTER_SQL: dict[str, str] = {
+    "avg_tapies_per_task": "tapies_charged >= 0",
+    "total_tapies": "tapies_charged >= 0",
+    "p90_total_ms": f"status = 'succeeded' AND {_TOTAL_MS} > 0",
+    "p90_queue_ms": f"started_at IS NOT NULL AND {_QUEUE_MS} >= 0",
+    "p90_run_ms": f"status = 'succeeded' AND {_RUN_MS} > 0",
+}
+
+# Quantile metrics are computed outside SQL: metric_key -> (per-row value SQL, quantile).
+QUANTILE_SPEC: dict[str, tuple[str, float]] = {
+    "p90_total_ms": (_TOTAL_MS, 90.0),
+    "p90_queue_ms": (_QUEUE_MS, 90.0),
+    "p90_run_ms": (_RUN_MS, 90.0),
+}
 
 
 def glossary_rows() -> list[tuple[Any, ...]]:
