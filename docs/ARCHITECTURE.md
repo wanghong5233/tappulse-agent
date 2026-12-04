@@ -17,30 +17,15 @@
 ### 0.1 组件与数据流
 
 ```mermaid
-flowchart TB
-    subgraph L1["1. 离线数据源与输入"]
-        GEN["generate_db.py<br/>固定种子生成"] --> DB[("tappulse.db<br/>流水 · 日志 · 口径")]
-        CASES["eval_cases.yaml<br/>30 用例 · dev / holdout"] --> ENTRY["CLI / Eval Runner<br/>多轮会话入口"]
-    end
-
-    subgraph L2["2. 被测 Agent = 底座 LLM + Harness"]
-        LOOP["Agent Runtime<br/>驱动 Agent Loop"] <--> LLM["底座 LLM<br/>OpenAI 兼容接口"]
-        LOOP <--> HARNESS["Harness 四支柱<br/>State · Context · Tools · Guards"]
-    end
-
-    subgraph L3["3. 运行事实落盘"]
-        REC["Trace Recorder<br/>OTel Span · 密钥扫描"] --> TR[("sessions.jsonl<br/>逐字留痕")]
-    end
-
-    subgraph L4["4. 离线评估闭环"]
-        SC["Scorers & 4 道门禁<br/>规则 + 两路 Judge"] --> OUT["分层分析 · 改前改后对比<br/>Judge 人工校准"]
-    end
-
-    ENTRY --> LOOP
-    DB -->|只读供给| HARNESS
-    LOOP --> REC
-    TR --> SC
-    CASES -->|期望与真值| SC
+flowchart TD
+    user["用户<br/>CLI 多轮会话"] --> harness
+    runner["评测 Runner<br/>读 eval_cases.yaml"] --> harness
+    harness["被测 Agent 的 Harness<br/>Loop · State<br/>Context · Guards"]
+    harness <-->|"上下文 / 工具请求"| llm["底座 LLM"]
+    harness -->|"只读查询"| db[("tappulse.db")]
+    harness -->|"逐字写 Span"| trace[("sessions.jsonl")]
+    trace --> scorer["评分<br/>规则 + 两路 Judge + 门禁"]
+    scorer --> report["分层分析 · 改前改后对比"]
 ```
 
 ### 0.2 贯穿全局的设计原则
@@ -120,22 +105,16 @@ Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、�
   - `turn_index`、`tool_calls_this_turn`、`turn_tokens`、`consecutive_errors`、`last_error_key`、`seen_fingerprints: dict[str, int]`（动作指纹计数与结果缓存）、`stop_reason`。
 
 ```mermaid
-flowchart TB
-    IN["用户输入"] --> INIT["写入 SessionState<br/>初始化 TurnState"]
-    INIT --> CTX["1. Context 组装<br/>系统提示 · 压缩历史 · 本轮消息"]
-    CTX --> LLM["2. 调用底座 LLM<br/>上下文 + Tool Schemas"]
-    LLM --> HAS{"返回 tool_calls?"}
-    HAS -->|否：候选答复| OUT["更新 SessionState<br/>stop_reason = final_answer"]
-    HAS -->|是：工具请求| PRE{"3. 前置守卫<br/>重复指纹?"}
-    PRE -->|第2次| CACHE["返回缓存结果 + 警告"]
-    PRE -->|第3次| FORCE["强制收尾<br/>force_finalize"]
-    PRE -->|通过| TOOL["4. Tools 权限执行<br/>校验 · 只读Authorizer · 截断"]
-    CACHE --> UPD["5. 写回 State & Span<br/>分配 S# · 更新计数与证据区"]
-    TOOL --> UPD
-    UPD --> POST{"6. 轮末守卫<br/>步数 / Token / 错误超限?"}
-    POST -->|未超限：下一跳| CTX
-    POST -->|超限| FORCE
-    FORCE --> OUT2["无工具收尾答复<br/>stop_reason = 守卫名"]
+flowchart TD
+    user["用户问题"] --> loop
+    subgraph harness["Harness"]
+        loop["Agent Runtime<br/>驱动 Agent Loop<br/>State · Context · Guards"]
+    end
+    loop -->|"本轮上下文 + 工具定义"| model["底座 LLM"]
+    model -->|"工具请求或候选答复"| loop
+    loop -->|"工具请求：校验通过才执行"| tool["6 个只读工具"]
+    tool -->|"观察结果 S#"| loop
+    loop -->|"满足退出条件"| result["结构化回答"]
 ```
 
 ```text
