@@ -25,7 +25,7 @@ flowchart TB
 
     subgraph AgentRuntime[2. 被测 Agent = 底座 LLM + Harness]
         direction LR
-        CLI[CLI / Runner 入口] --> LOOP[Agent Runtime<br/>驱动 Agent Loop（详见 §2.1）]
+        CLI[CLI / Runner 入口] --> LOOP[Agent Runtime<br/>驱动 Agent Loop]
         LOOP <--> LLM[底座 LLM<br/>OpenAI 兼容接口]
         LOOP <--> HARNESS[Harness 四支柱<br/>State · Context · Tools权限 · Guards]
     end
@@ -33,7 +33,7 @@ flowchart TB
     HARNESS -->|只读查询| DB
     LOOP --> REC[Trace Recorder<br/>OTel Span · 密钥扫描] --> TR[(traces/run/sessions.jsonl)]
 
-    subgraph EvalPipeline[3. 离线评估闭环 src/tapnow_eval/（详见 §4.2）]
+    subgraph EvalPipeline[3. 离线评估闭环 src/tapnow_eval/]
         direction LR
         CASES[eval_cases.yaml<br/>30用例 · dev/holdout] --> SC[Scorers & 门禁<br/>规则 + 两路 Judge]
         SC --> OUT[分层分析 · 改前改后对比 · Judge校准]
