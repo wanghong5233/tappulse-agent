@@ -13,7 +13,7 @@
 | 阶段 | 目标 | 状态 | 核心产物 |
 |---|---|---|---|
 | **M0 工程初始化** | 目录结构、独立 Git、Rule/Skill、审计打包脚本、`docs/` 建档 | **已完成** | `pyproject.toml`, `docs/*`, `.cursor/*` |
-| **M1 方案拍板 & API 探活** | 确认 `docs/ARCHITECTURE.md` 方案 + 跑通阿里百炼 Function Calling | **待确认** | `.env` 连通性验证 |
+| **M1 方案拍板 & API 探活** | 确认 `docs/PRD.md` & `docs/ARCHITECTURE.md` + 跑通阿里百炼 Function Calling | **待确认** | `.env` 连通性验证 |
 | **M2 任务一开发与联调** | 本地 SQLite 模拟库 + 手撸 Agent Loop + 5 工具 + JSONL Trace + 单测 | 待开始 | `src/tapnow_agent/`, `data/`, `tests/` |
 | **M3 基线 Trace 采集** | 跑满 30 条分层评测集，产出 `traces/baseline_v1.jsonl` + 留真实报错录屏素材 | 待开始 | `traces/baseline_v1.jsonl` |
 | **M4 任务二评估与分析** | 规则 + 独立 Judge 评估脚本 + 多切面分层统计 + 2–3 条 Case Study + 3 条迭代建议 | 待开始 | `src/tapnow_eval/`, `deliverables/任务二/*` |
