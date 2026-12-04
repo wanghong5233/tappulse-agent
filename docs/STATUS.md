@@ -17,7 +17,7 @@
 
 - **待确认 / 阻塞**：本地 `.env` 填入百炼 API Key，确定 Agent 底座模型与两个不同家族的 Judge 模型；真实调用尚未发生，工具调用、`tool_choice="none"`、思考模式与 `seed` 的兼容性待实测；Judge 提示词未经真实模型验证。
 - **待人工**：通读 `data/eval_cases.yaml` 的 30 条用例措辞（用例措辞决定评测难度，须本人认可）。
-- **下一步**：CSV 导出、casefile 渲染（含供人工标注用的隐藏 Judge 结果版本）、报告图表与评估命令行（S8）；`.env` 就绪后跑基线 30×3 并标 10 条人工样本（S9）。
+- **下一步**：`.env` 就绪后依次执行 `python -m tapnow_eval run → score → calibrate`，跑基线 `baseline_v1`（30×3）、跨家族复评与扰动检验；用 `casefile --blind` 标 10 条人工样本；holdout 在改动确定前由 `analyze` 封存。
 
 ## 后续主干路线
 

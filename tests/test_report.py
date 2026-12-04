@@ -1,0 +1,98 @@
+"""Report charts are drawn from the real tool results stored on the trace."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from fakes import FakeLLM, call, reply
+from tapnow_agent.loop import Agent
+from tapnow_agent.report import build_report, contribution_bars, timeseries_series
+from tapnow_agent.tools.catalog import build_registry
+
+_TIMESERIES = {
+    "metric": "failure_rate",
+    "start_date": "2026-11-10",
+    "end_date": "2026-11-30",
+}
+_COMPARE = {
+    "metric": "failure_rate",
+    "target_start": "2026-11-17",
+    "target_end": "2026-11-20",
+    "baseline_start": "2026-11-10",
+    "baseline_end": "2026-11-16",
+    "dimension": "model",
+}
+
+
+def test_report_links_charts_and_plots_tool_numbers(db_path: Path, tmp_path: Path) -> None:
+    registry = build_registry(db_path)
+    try:
+        llm = FakeLLM(
+            [
+                reply(
+                    calls=[
+                        call("metric_timeseries", _TIMESERIES, "c1"),
+                        call("compare_segments", _COMPARE, "c2"),
+                    ]
+                ),
+                reply("结论见 [S1]，分解见 [S2]。"),
+            ]
+        )
+        agent = Agent(llm, registry, "系统", run_version="rpt", case_id="c", trial=1)
+        with agent:
+            agent.run_turn("11 月失败率怎么变了？")
+        record = agent.record
+    finally:
+        registry.close()
+    assert record is not None
+
+    tools = [span for span in record["spans"] if span["kind"] == "execute_tool"]
+    names = [span["attributes"]["gen_ai.tool.name"] for span in tools]
+    assert names == ["metric_timeseries", "compare_segments"]
+    assert all(span["attributes"]["tapnow.tool.ok"] for span in tools)
+
+    series_data = json.loads(tools[0]["attributes"]["gen_ai.tool.call.result"])["data"]
+    series = timeseries_series(series_data)
+    assert series["dates"] == [row["date"] for row in series_data["days"]]
+    assert series["values"] == [row["value"] for row in series_data["days"]]
+    assert series["anomalous_dates"] == series_data["anomalous_dates"]
+    baseline = series_data["baseline"]
+    assert baseline is not None
+    assert series["baseline_median"] == baseline["median"]
+    assert series["baseline_mad"] == baseline["mad"]
+    assert series["baseline_low"] == pytest.approx(baseline["median"] - baseline["mad"])
+    assert series["baseline_high"] == pytest.approx(baseline["median"] + baseline["mad"])
+    marked = [
+        {"date": row["date"], "value": row["value"]}
+        for row in series_data["days"]
+        if row["date"] in set(series_data["anomalous_dates"])
+    ]
+    assert series["anomalies"] == marked
+
+    segment_data = json.loads(tools[1]["attributes"]["gen_ai.tool.call.result"])["data"]
+    bars = contribution_bars(segment_data)
+    segments = segment_data["segments"]
+    assert [bar["segment"] for bar in bars] == [row["value"] for row in segments]
+    assert [bar["rate_effect"] for bar in bars] == [row["rate_effect"] for row in segments]
+    assert [bar["structure_effect"] for bar in bars] == [
+        row["structure_effect"] for row in segments
+    ]
+    assert [bar["contribution"] for bar in bars] == [row["contribution"] for row in segments]
+    assert segment_data["decomposition"] == "kitagawa"
+    assert bars and bars[0]["rate_effect"] is not None
+
+    out = tmp_path / "report"
+    path = build_report(record, out)
+    text = path.read_text(encoding="utf-8")
+    pngs = list(out.glob("*.png"))
+    assert path == out / "report.md"
+    assert len(pngs) == 2
+    for png in pngs:
+        assert png.read_bytes().startswith(b"\x89PNG")
+        assert f"]({png.name})" in text
+    assert "[S1]" in text
+    assert "| --- |" in text
+    assert series_data["days"][0]["date"] in text
