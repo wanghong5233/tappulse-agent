@@ -18,29 +18,29 @@
 
 ```mermaid
 flowchart TB
-    subgraph DataLayer[1. 数据层 data/]
-        direction LR
-        GEN[generate_db.py<br/>固定种子] --> DB[(tappulse.db<br/>流水 / 发布日志 / 口径字典)]
+    subgraph L1["1. 离线数据源与输入"]
+        GEN["generate_db.py<br/>固定种子生成"] --> DB[("tappulse.db<br/>流水 · 日志 · 口径")]
+        CASES["eval_cases.yaml<br/>30 用例 · dev / holdout"] --> ENTRY["CLI / Eval Runner<br/>多轮会话入口"]
     end
 
-    subgraph AgentRuntime[2. 被测 Agent = 底座 LLM + Harness]
-        direction LR
-        CLI[CLI / Runner 入口] --> LOOP[Agent Runtime<br/>驱动 Agent Loop]
-        LOOP <--> LLM[底座 LLM<br/>OpenAI 兼容接口]
-        LOOP <--> HARNESS[Harness 四支柱<br/>State · Context · Tools权限 · Guards]
+    subgraph L2["2. 被测 Agent = 底座 LLM + Harness"]
+        LOOP["Agent Runtime<br/>驱动 Agent Loop"] <--> LLM["底座 LLM<br/>OpenAI 兼容接口"]
+        LOOP <--> HARNESS["Harness 四支柱<br/>State · Context · Tools · Guards"]
     end
 
-    HARNESS -->|只读查询| DB
-    LOOP --> REC[Trace Recorder<br/>OTel Span · 密钥扫描] --> TR[(traces/run/sessions.jsonl)]
-
-    subgraph EvalPipeline[3. 离线评估闭环 src/tapnow_eval/]
-        direction LR
-        CASES[eval_cases.yaml<br/>30用例 · dev/holdout] --> SC[Scorers & 门禁<br/>规则 + 两路 Judge]
-        SC --> OUT[分层分析 · 改前改后对比 · Judge校准]
+    subgraph L3["3. 运行事实落盘"]
+        REC["Trace Recorder<br/>OTel Span · 密钥扫描"] --> TR[("sessions.jsonl<br/>逐字留痕")]
     end
 
+    subgraph L4["4. 离线评估闭环"]
+        SC["Scorers & 4 道门禁<br/>规则 + 两路 Judge"] --> OUT["分层分析 · 改前改后对比<br/>Judge 人工校准"]
+    end
+
+    ENTRY --> LOOP
+    DB -->|只读供给| HARNESS
+    LOOP --> REC
     TR --> SC
-    CASES -.->|驱动多轮会话| CLI
+    CASES -->|期望与真值| SC
 ```
 
 ### 0.2 贯穿全局的设计原则
@@ -121,21 +121,21 @@ Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、�
 
 ```mermaid
 flowchart TB
-    IN[用户输入] --> INIT[写入 SessionState & 初始化 TurnState]
-    INIT --> CTX[1. Context 组装<br/>系统提示 + 压缩历史 + 本轮消息]
-    CTX --> LLM[2. 调用底座 LLM<br/>传入上下文与 Tool Schemas]
-    LLM --> HAS{返回 tool_calls?}
-    HAS -->|否：候选答复| OUT[更新 SessionState<br/>stop_reason = final_answer]
-    HAS -->|是：逐个工具请求| PRE{3. 前置守卫 Guards<br/>重复指纹?}
-    PRE -->|第2次重复| CACHE[不执行，返回缓存结果 + 警告]
-    PRE -->|第3次重复| FORCE[强制收尾 force_finalize]
-    PRE -->|通过| TOOL[4. Tools & 权限执行<br/>Pydantic校验 → 只读Authorizer/超时 → 截断]
-    CACHE --> UPD[5. 写回 State & 记录 OTel Span<br/>分配 S# · 更新计数与证据区]
+    IN["用户输入"] --> INIT["写入 SessionState<br/>初始化 TurnState"]
+    INIT --> CTX["1. Context 组装<br/>系统提示 · 压缩历史 · 本轮消息"]
+    CTX --> LLM["2. 调用底座 LLM<br/>上下文 + Tool Schemas"]
+    LLM --> HAS{"返回 tool_calls?"}
+    HAS -->|否：候选答复| OUT["更新 SessionState<br/>stop_reason = final_answer"]
+    HAS -->|是：工具请求| PRE{"3. 前置守卫<br/>重复指纹?"}
+    PRE -->|第2次| CACHE["返回缓存结果 + 警告"]
+    PRE -->|第3次| FORCE["强制收尾<br/>force_finalize"]
+    PRE -->|通过| TOOL["4. Tools 权限执行<br/>校验 · 只读Authorizer · 截断"]
+    CACHE --> UPD["5. 写回 State & Span<br/>分配 S# · 更新计数与证据区"]
     TOOL --> UPD
-    UPD --> POST{6. 轮末守卫 Guards<br/>步数 / Token / 连续错误超限?}
-    POST -->|未超限：继续下一跳| CTX
+    UPD --> POST{"6. 轮末守卫<br/>步数 / Token / 错误超限?"}
+    POST -->|未超限：下一跳| CTX
     POST -->|超限| FORCE
-    FORCE --> OUT2[无工具收尾答复<br/>stop_reason = 触发守卫名]
+    FORCE --> OUT2["无工具收尾答复<br/>stop_reason = 守卫名"]
 ```
 
 ```text
