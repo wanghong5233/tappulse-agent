@@ -1,3 +1,10 @@
+<!--
+类型：架构与契约。
+留：已确认的系统边界、数据表结构、Agent Loop、工具契约、Trace Schema 与评估算法。
+改：设计决策变了就改原来的那一节。
+不写：候选方案比较（见 RESEARCH.md）、业务需求宣言（见 PRD.md）或运行流水账。
+-->
+
 # 系统与评估联动架构设计（Architecture）
 
 > 本文档为任务一（DIY Agent）与任务二（评估体系）的统一工程设计蓝图。确认后直接指导 `src/tapnow_agent/` 与 `src/tapnow_eval/` 编码，并精简提炼为 `deliverables/任务一/设计文档.md` 与 `deliverables/任务二/评估设计.md`。
