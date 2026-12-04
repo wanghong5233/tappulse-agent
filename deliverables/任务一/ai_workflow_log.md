@@ -92,3 +92,14 @@
   3. **探测脚本自己写坏**：用 PowerShell 的 `Get-Content | Set-Content` 对含中文的临时脚本做替换，中文全被写成 `?`，导致探测里只抽到 1 条数字声明，一度误以为抽取逻辑有 bug。确认是脚本编码问题后删除该脚本；此后对含中文的文件只用编辑器局部替换。
 - **验收**：新增 `tests/test_scorers.py`、`tests/test_runner.py`，全量 107 条测试与 ruff 通过；Judge 提示词尚未经真实模型验证，待 `.env` 就绪后在基线上检验。
 
+## [2026-12-05 03:07 | 阶段：任务二实现] 导出与命令行交给 Grok 4.7 实现，验收时暴露一条依赖本机编码的测试
+
+- **任务拆解**：S8（CSV 导出、casefile 渲染、报告图表、评估命令行）规格完全确定、出错能被测试立刻发现，按实施计划交给 Grok 4.7 子代理；我写出逐文件规格、禁止改动已有源码与提交，并要求它把在已有代码里发现的问题只汇报、不修改。
+- **关键 Prompt / 约束**：
+  - holdout 在改动确定前封存：`analyze` / `compare` 默认只看 dev，要看 holdout 或 all 必须显式 `--unseal`；
+  - `casefile --blind` 输出不得含任何分数、门禁、Judge 或 reaction，供人工标注时不被 Judge 结果带偏。
+- **踩坑与纠偏**：
+  1. **测试依赖本机默认编码**：子代理在自己的 shell 里跑全量测试，我先前写的 `test_judge_retries_once_on_bad_json_then_succeeds` 用无编码的 `read_text()` 读含中文的 Judge 日志，在 GBK 区域设置下 `UnicodeDecodeError`；我自己的 shell 里它一直通过，所以此前没发现。子代理按约定没有改它，而是汇报；我改为显式 `encoding="utf-8"`（commit `f1ccf7b`）。
+  2. **空集边界**：子代理发现某个 split 过滤后一条评分都没有时，现有 `analyse` / `with_bands` 会在 `tool_calls` 列上 `KeyError`；它在命令行层拦成退出码 2，没有改分析代码。该边界保留为已知限制。
+- **验收**：新增 `tests/test_export.py`（CSV 列齐全、评分 JSON 往返无损、casefile 含每个 span、blind 无评分信息）、`tests/test_report.py`（图表数字等于工具返回值）、`tests/test_cli.py`（holdout 封存、compare、calibrate）；全量 136 条测试与 ruff 通过（commit `081b27a`）。
+
