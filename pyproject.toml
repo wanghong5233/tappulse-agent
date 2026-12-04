@@ -13,6 +13,10 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
     "pandas>=2.0.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "matplotlib>=3.7.0",
+    "pyyaml>=6.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -21,6 +25,8 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+addopts = "-m 'not live'"
+markers = ["live: calls the real LLM API (run with -m live)"]
 
 [tool.ruff]
 line-length = 100

@@ -7,6 +7,12 @@
 0材料/
 .cursor/
 
+# Generated data and ad-hoc traces
+data/*.db
+data/.golden_cache/
+traces/adhoc/
+temp/
+
 # Python caches & build
 .venv/
 venv/
