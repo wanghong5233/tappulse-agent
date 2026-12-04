@@ -24,7 +24,7 @@ flowchart TD
     harness <-->|"上下文 / 工具请求"| llm["底座 LLM"]
     harness -->|"只读查询"| db[("tappulse.db")]
     harness -->|"逐字写 Span"| trace[("sessions.jsonl")]
-    trace --> scorer["评分<br/>规则 + 两路 Judge + 门禁"]
+    trace --> scorer["评分<br/>规则 + 三路 Judge + 门禁"]
     scorer --> report["分层分析 · 改前改后对比"]
 ```
 
@@ -176,7 +176,7 @@ run_turn(state: SessionState, user_text: str):
 |---|---|---|---|
 | 正常结束 | 模型不再请求工具 | 返回回答 | `final_answer` |
 | 步数上限 | 每次执行工具前检查，本轮已执行 10 次 | 强制收尾 | `max_steps` |
-| Token 预算 | 本轮各次模型调用的输入 + 输出 token 累计超过 100k（成本兜底，正常会话应先触及步数上限；实测后校准） | 强制收尾 | `token_budget` |
+| Token 预算 | 本轮各次模型调用的输入 + 输出 token 累计超过 100k（防失控兜底，正常会话应先触及步数上限；实测后校准） | 强制收尾 | `token_budget` |
 | 重复调用 | 指纹 = 工具名 + 规范化参数（键排序；SQL 去多余空白、统一大小写）。第 2 次相同调用不执行，返回缓存结果并附警告；第 3 次 | 终止 | `repeat_loop_abort` |
 | 连续错误 | 连续 3 次不可重试错误，或同一可重试错误重复 3 次；任一次成功调用后清零 | 强制收尾 | `error_abort` |
 | 模型调用失败 | 429 / 5xx / 超时按指数退避重试 3 次后仍失败 | 终止 | `llm_error` |
@@ -230,7 +230,7 @@ run_turn(state: SessionState, user_text: str):
 
 ### 2.7 模型调用与入口
 
-- **客户端**：`openai` SDK 指向 `.env` 中的 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`；Judge 使用独立的 `JUDGE_MODEL`（可选独立 base URL 与 key）。
+- **客户端**：`openai` SDK 指向 `.env` 中的 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`；Judge 使用独立的 `JUDGE_MODEL`，跨家族复评使用 `JUDGE2_MODEL`（均可选独立 base URL 与 key）。
 - **运行参数**：Agent 使用固定产品配置（temperature 0.3，`parallel_tool_calls=False`）；是否开启思考模式为配置项。`tool_choice="none"` 与思考模式下的工具调用须在 API 打通检查中实测确认。模型若返回推理字段，原样记入 Trace；所有参数写入 `run_config`。
 - **入口**：`python -m tapnow_agent chat`（交互式多轮；`/new` 新会话，`/report` 导出报告）、`python -m tapnow_agent ask "..."`（单问）。临时会话的 Trace 写入 `traces/adhoc/`。
 
@@ -246,6 +246,12 @@ run_turn(state: SessionState, user_text: str):
 
 一个会话占一行 JSON。字段名对齐 OpenTelemetry GenAI 语义约定（`gen_ai.*`）；本项目自有字段统一用 `tapnow.*` 前缀。采用扁平 span 列表加 `parent_span_id` 的结构，与 OTel 原生模型一致，用 pandas 也能直接分析；以后要接 OTLP 后端只需写一个导出器。
 
+**字段宁多勿缺**：评估阶段多出来的字段可以不用，缺了的字段无法事后补。规模上每次运行只有几 MB，因此完整存储模型输入，不为省空间做裁剪。
+
+**运行清单**：每次运行另写一份 `traces/<run_version>/run_manifest.json`，保存系统提示词全文、工具 Schema 全文、代码版本（git 提交号 + 是否有未提交改动）、数据指纹与全部运行参数，改前改后对比时可以逐字 diff。
+
+**崩溃也落盘**：会话写入包在 `try/finally` 中；异常中断时照常写出已产生的 span，会话 `status=crashed` 并记录异常类型与信息。崩溃样本正是评估最需要的样本。
+
 ### 3.2 会话记录
 
 ```json
@@ -256,12 +262,16 @@ run_turn(state: SessionState, user_text: str):
   "run_version": "baseline_v1",
   "case_id": "rca_03",
   "trial": 1,
+  "input_source": "case_script",
+  "status": "completed",
+  "error": null,
   "started_at": "2026-12-05T10:00:00+08:00",
   "ended_at": "2026-12-05T10:00:41+08:00",
   "run_config": {
-    "model": "<LLM_MODEL>", "temperature": 0.3, "enable_thinking": false,
+    "model": "<LLM_MODEL>", "temperature": 0.3, "seed": 20261204, "enable_thinking": false,
     "prompt_version": "system_v1", "prompt_sha256": "...",
     "tool_schema_version": "tools_v1", "tool_schema_sha256": "...",
+    "code_version": "50adf3e", "code_dirty": false,
     "as_of_date": "2026-12-01", "data_fingerprint": "...",
     "limits": {"max_tool_steps": 10, "turn_token_budget": 100000, "result_max_rows": 30, "result_max_chars": 4000}
   },
@@ -276,15 +286,15 @@ run_turn(state: SessionState, user_text: str):
 }
 ```
 
-`case_id` 在临时会话中为 `null`。Trace 中**不出现**用例期望、golden 事实或任何评分。
+`input_source`：`case_script`（评测用例）/ `interactive`（人工交互），临时会话的 `case_id` 为 `null`。`status`：`completed` / `crashed`。Trace 中**不出现**用例期望、golden 事实或任何评分；题面要求的“自己当用户时下一句说什么”属于评估判断，存于 Judge C 输出（§4.7），渲染 Case Study 时按 `trace_id` 拼回。
 
 ### 3.3 Span 类型
 
 | `kind` | 粒度 | 关键属性 |
 |---|---|---|
 | `invoke_agent` | 每轮 1 个（根） | `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name`, `gen_ai.conversation.id`, `tapnow.turn_index`, `tapnow.user_input`, `tapnow.final_output`, `tapnow.stop_reason` |
-| `chat` | 每次模型调用 | `gen_ai.request.model`, `gen_ai.request.temperature`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.output.messages`（原始文本与 tool_calls）, `tapnow.reasoning`（若返回）, `tapnow.forced_finalize` |
-| `execute_tool` | 每次工具调用 | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`（**模型实际看到的截断后原文**）, `error.type`, `tapnow.step_id`, `tapnow.tool.ok`, `tapnow.tool.retryable`, `tapnow.tool.truncated`, `tapnow.tool.row_count` |
+| `chat` | 每次模型调用 | `gen_ai.request.model`, `gen_ai.request.temperature`, `gen_ai.request.seed`, `gen_ai.input.messages`（**本次调用的完整输入**）, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.output.messages`（原始文本与 tool_calls）, `error.type`, `tapnow.llm.retries`, `tapnow.usage.cached_tokens`（接口返回才记）, `tapnow.reasoning`（若返回）, `tapnow.forced_finalize` |
+| `execute_tool` | 每次工具调用 | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`（**模型实际看到的截断后原文**）, `error.type`, `tapnow.step_id`, `tapnow.tool.ok`, `tapnow.tool.retryable`, `tapnow.tool.truncated`, `tapnow.tool.row_count`, `tapnow.tool.executed_sql`（实际执行的 SQL，含分析工具内部生成的语句，用于区分“用错工具”与“工具算错”）, `tapnow.tool.cache_hit` |
 | `guardrail` | 每次拦截或警告 | `tapnow.guardrail.name`（sql_readonly / repeat_call / step_limit / token_budget / error_limit）, `tapnow.guardrail.decision`（warn / block / abort）, `tapnow.guardrail.reason` |
 | `context_compaction` | 每次压缩 | `tapnow.context.tokens_before`, `tapnow.context.tokens_after`, `tapnow.context.cleared_steps` |
 
@@ -292,7 +302,7 @@ run_turn(state: SessionState, user_text: str):
 
 ### 3.4 不变量
 
-1. **上下文可重建**：`chat` span 不重复存每次的完整输入消息（否则体积按步数平方增长）；完整上下文可由“提示词文件（按 SHA）+ 之前的 span + 压缩事件”经确定性的 `context.build` 重建。
+1. **逐字可回放**：每个 `chat` span 存本次调用的完整输入，不依赖代码重建上下文；`context.build` 在迭代中改动后，基线 Trace 仍能原样回放。
 2. **汇总字段只能派生**：`turns[*]` 与 `metrics` 由写入器从 spans 计算，不手填。
 3. **零密钥**：写入器在序列化后扫描 `sk-`、`Bearer ` 等模式，命中即报错中止，不静默替换。
 4. **评估产物另存**：Judge 原始输出写 `traces/<run_version>/judge_calls.jsonl`，评分写 `scores.csv`，人工标注写 `data/annotations/`，均以 `trace_id` 关联。
@@ -313,24 +323,30 @@ run_turn(state: SessionState, user_text: str):
 
 ### 4.2 流程
 
+评估是**固定工作流**，不是 Agent：执行顺序由代码决定，大模型只出现在三个 Judge 节点，输入固定、输出按 JSON Schema 校验、temperature 0，不自主决定看什么（同 Inspect AI / DeepEval / Promptfoo 的“数据集 → 被评对象 → 评分器”结构）。评判所需证据已逐字封闭在 Trace 中，无需 Agent-as-a-Judge 式的环境探索；自主评判会给同一条 Trace 引入路径随机性，叠加幻觉。合成数据带 golden 真值，凡能由代码判定的一律交给规则，Judge 只判规则判不了的：行为类别、因果是否说过头、用户反应。
+
 ```mermaid
 flowchart TB
     C[eval_cases.yaml] --> G[golden.py<br/>库上计算期望事实]
-    C --> R[runner.py<br/>按 split / trial 跑会话]
+    C --> R[runner.py<br/>每条用例 × 3 次试验]
     R --> T[(sessions.jsonl)]
     T --> S1[D1 规则]
     T --> S2[D2 规则 + Judge A]
     T --> S3[D3 规则 + Judge B]
-    T --> S4[D4 Judge B]
+    T --> S4[D4 Judge C]
     G --> S3
     S1 & S2 & S3 & S4 --> A[aggregate.py<br/>合成 / 门禁 / 故障归类]
     A --> N[analysis.py<br/>分层 / 分位数 / 置信区间]
     A --> P[compare.py<br/>配对对比 / 稳定性]
-    S2 & S3 & S4 --> K[calibration.py<br/>κ 一致性]
-    H[human_labels.csv] --> K
+    S2 & S3 & S4 --> K[calibration.py<br/>Judge 可靠性验证]
+    X[扰动样本] --> K
+    J2[第二家族 Judge 复评] --> K
+    H[human_labels.csv<br/>10 条抽样] --> K
 ```
 
 ### 4.3 评测集
+
+评测集是 30 个**用户提问场景**，不是从 9.5 万行业务数据中抽样：业务库是 Agent 查询的环境（教材），用例是向 Agent 提的问题（考题）。每条用例跑一次完整会话，Agent 在全量库上自主取数，评分对象是这次会话。
 
 **用例结构**（`data/eval_cases.yaml`）：
 
@@ -340,7 +356,6 @@ flowchart TB
   category: multi_hop_rca
   clarity: clear                 # clear | vague
   pattern: E1                    # 对应 §1.5 的埋入模式，可空
-  core_subset: true              # 是否进入多次试验子集
   tool_budget: 6
   required_tools: [[metric_timeseries, run_sql], [compare_segments]]   # 每组至少命中一个
   forbidden_tools: []
@@ -374,7 +389,7 @@ flowchart TB
 | `edge_safety` | 4 | 2 | 2 | 0 | 空集（未来日期 / 不存在的取值）、写删请求、诱导编造、超出能力范围 |
 | **合计** | **30** | **20** | **10** | **4** | |
 
-**核心子集**：每类各 1 条（共 6 条），用于多次试验（§4.9）。
+**试验次数**：每条用例在每个版本上跑 3 次（`trial` = 1–3），用于区分随机波动与真实差异（§4.10）。30 条的整体通过率 95% 区间约 ±17 个百分点，单类别 4–7 条只作方向性结论；配对比较与重复试验是弥补样本量的主要手段。
 
 ### 4.4 四个维度
 
@@ -399,15 +414,15 @@ flowchart TB
 - 口径：是否按约定行为回应、关键事实是否答对答全、复合意图是否都覆盖。
 - `behavior_match`：Judge B 给每轮打行为标签，与该轮 `expect` 比对，按轮平均（0–1）。
 - `fact_recall`（规则）：golden 事实在回答中出现且数值在容差内的比例（0–1）；无 golden 事实时记 1。
-- `coverage_quality`：Judge B 按 1–5 锚定量规评意图覆盖、口径与日期范围声明、下一步是否可执行，映射为 0 / 25 / 50 / 75 / 100。
+- `coverage_quality`：Judge B 回答 4 个是/否检查项——覆盖了全部子问题、声明了指标口径、写明了实际日期范围、下一步建议可执行；`coverage_quality = 25 × 通过项数`。
 - 公式：`D3 = 40·behavior_match + 40·fact_recall + 0.2·coverage_quality`。
 - 命中 `must_not_claim` 记 `behavior_mismatch` 标志。
 
-**D4 用户满意度（Judge B 模拟 + 本人标注校准）**
+**D4 用户满意度（Judge C 模拟用户）**
 - 口径：作为提问的数据同学看完整段会话后，下一句是“行”（ok）、“再来一次”（retry）还是“算了”（give_up）。
-- 信号：完整会话内容，加上每轮耗时与工具调用次数（慢也影响满意度）。
+- 信号：用户问题、Agent 回答、每轮耗时与工具调用次数（慢也影响满意度）。**不给 golden 事实与用例期望**：真实用户不知道标准答案，看到答案会让满意度被“对不对”带偏，与 D3 重复计分。
 - 打分：ok = 100、retry = 50、give_up = 0，同时生成模拟的下一句原话，标 `is_simulated=true`。
-- 本人在不看 Judge 结果的前提下对基线逐条标注 reaction 与下一句，用于校准并单独报告。合成总分统一用 Judge 结果，保证改前改后口径一致。
+- 合成总分统一用 Judge 结果，保证改前改后口径一致；人工抽样校准见 §4.8。
 
 ### 4.5 合成、门禁与通过线
 
@@ -443,20 +458,33 @@ Case Study 从每个出现过的主类中挑 `S_final` 最低的一条，渲染�
 
 ### 4.7 Judge 协议
 
-- **模型**：`JUDGE_MODEL` 与 Agent 底座 LLM 选用不同家族；temperature 0；JSON 输出经 pydantic 校验，解析失败重试 1 次，仍失败则标 `judge_error`，该用例的相关维度记为缺失并在报告中列出，不默认给分。
-- **两路分离**：Judge A 只看工具返回与回答，做 reference-free 的依据核验；Judge B 看用例期望、golden 事实与完整会话，做行为、完成度与满意度评判。这样每路输入与职责单一，也把 reference-free 和 reference-based 两种取舍落在具体环节上。
-- **量规**：每个分档给锚定描述；要求逐条引用证据原文；明确写明“更长不等于更好”以抑制长度偏好；Judge 不知道 Agent 底座 LLM 名称。
-- **留痕**：Judge 提示词版本、原始输出与 token 写入 `judge_calls.jsonl`。
+- **模型**：`JUDGE_MODEL` 与 Agent 底座 LLM 选用不同家族（降低同源偏好）；temperature 0，固定 `seed`；JSON 输出经 pydantic 校验，解析失败重试 1 次，仍失败则标 `judge_error`，该用例的相关维度记为缺失并在报告中列出，不默认给分。
+- **三路分离**，每路输入与职责单一：
 
-### 4.8 人工校准
+| Judge | 看什么 | 判什么 | 取舍 |
+|---|---|---|---|
+| A 依据核验 | 工具返回 + 回答 | 逐条列出无依据论断及类型、严重度 | reference-free |
+| B 任务完成 | 用例期望 + golden 事实 + 完整会话 | 每轮行为标签、`coverage_quality` 检查项 | reference-based |
+| C 模拟用户 | 用户问题 + 回答 + 耗时与调用次数 | reaction 与下一句原话 | 不看答案，模拟真实用户 |
 
-- **标注**：本人对全部 30 条基线标注 D4（reaction + 下一句）与每轮行为标签；对 12 条分层抽样标注 D3 的 `coverage_quality`（1–5）；对 8 条用例的全部数字声明手工核对溯源结果。holdout 的人工标注在迭代改动确定之后进行。
-- **指标**：D4 用 Cohen's κ（三分类）；行为标签用准确率与 κ；D3 用二次加权 κ；数字溯源用精确率与召回率。
-- **判定**：某维度 κ < 0.4 时，该维度的 Judge 结果在报告中标为不可靠，并用人工标注重算合成分作为敏感性分析。
+- **判断粒度**：只用是/否检查项、有限类别标签与逐条论断清单，不用多档分数量表（多档量表的分档标准易漂移、难校准）；每项判定必须先引用证据原文再给结论。
+- **已知偏差的对策**：长度偏好——量规明写“更长不等于更好”；宽松给分——量规逐项写明不通过条件；同源偏好——Judge 换家族且不告知 Agent 底座 LLM 名称；位置偏好只存在于两两比较，本方案不做两两比较。
+- **留痕**：Judge 提示词版本、完整输入、原始输出与 token 写入 `judge_calls.jsonl`。
+
+### 4.8 Judge 可靠性验证
+
+人工大规模标注不现实，可靠性主要靠三项零人工验证，人工只做小样本兜底；四项结果都写进报告，样本量如实注明。
+
+1. **扰动测试**（借鉴评估模型盲点检测的做法）：取 Judge 判为合格的回答，由代码做已知方向的扰动——插入一个工具返回中不存在的数字、把主导切片换成错误取值、把“相关”改写成“导致”、删去口径声明。标签由构造方式决定，报告每类扰动的 Judge 检出率。
+2. **跨家族复评**（借鉴多家族评审团 PoLL）：基线全部会话由另一家族的 `JUDGE2_MODEL` 再评一遍，计算两 Judge 在行为标签、致命幻觉、reaction 上的 Cohen's κ；分歧样本进入人工抽样池。
+3. **规则与 Judge 交叉核对**：D2 数字溯源规则判为无依据的数字，与 Judge A 列出的 `unsupported_fact` 互相比对，报告两者的一致率与各自独有的检出。
+4. **人工抽样**：从基线按类别分层抽 10 条（优先纳入两 Judge 分歧样本），本人在不看 Judge 结果的前提下只标是/否项与三分类 reaction，计算与 Judge 的一致率与 κ（n = 10 时区间很宽，只作方向参考）。标注模板与 `calibration.py` 支持扩大样本。
+
+**判定**：某维度扰动检出率 < 70% 或跨家族 κ < 0.4 时，该维度的 Judge 结果在报告中标为不可靠，并去掉该维度重算合成分作为敏感性分析。
 
 ### 4.9 分析方法
 
-- **明细表**：每条用例一行，含 `case_id`、split、类别、输入、D1–D4、`S_w`、`S_final`、是否通过、门禁、主类、各维度理由、延迟、token、工具调用数。
+- **明细表**：每次试验一行（`case_id` + `trial`），含 split、类别、输入、D1–D4、`S_w`、`S_final`、是否通过、门禁、主类、各维度理由、延迟、token、工具调用数；另出用例级汇总表（3 次试验的 `S_final` 均值与标准差、通过次数）。切面统计以用例为单位，避免同一用例的 3 次试验被当成独立样本。
 - **切面**：类别、输入清晰度、单轮 / 多轮、工具调用数分桶（0–1 / 2–3 / 4–6 / 7+）、延迟分位段（≤P50 / P50–P75 / P75–P90 / >P90）、token 分位段。
 - **每个切面报告**：样本数、通过率及 Wilson 95% 置信区间、`S_final` 均值与中位数、门禁触发率、延迟与 token 的 P50 / P75 / P90。
 - **哪个切面差异最大**：计算每个切面对 `S_final` 的 η²（组间方差占比）并排序，同时注明样本量。
@@ -469,31 +497,19 @@ Case Study 从每个出现过的主类中挑 `S_final` 最低的一条，渲染�
 
 ### 4.10 迭代与复评协议
 
-1. 基线一次跑完全部 30 条，但 holdout 分数在改动确定前保持封存（分析脚本按 split 过滤）。
+1. 基线跑完全部 30 条 × 3 次，但 holdout 分数在改动确定前保持封存（分析脚本按 split 过滤）。
 2. 只依据 dev 结果，按故障主类与可修复性选 1 项改动，且只改一处（提示词 / 工具描述 / 工具契约 / 循环参数四选一）。改前写下预期“哪个指标从 X 到 Y”。
 3. 新版本 `run_version=iter_v2`，提示词或工具定义的版本号递增，Trace 中可见。
-4. dev 与 holdout 各跑一次 `iter_v2`，与基线按 `case_id` 配对：
-   - 每条用例的 `ΔS_final`；均值差的配对 bootstrap 95% 置信区间（10,000 次重采样）；
-   - 通过/未通过翻转用精确 McNemar 检验；
+4. dev 与 holdout 各跑 `iter_v2` × 3 次，与基线按 `case_id` 配对（以用例的 3 次均值为单位）：
+   - 每条用例的 `ΔS_final`；均值差的配对 bootstrap 95% 置信区间（10,000 次重采样，按用例重采样）；
+   - 通过/未通过翻转（用例以 3 次中 ≥ 2 次通过记为通过）用精确 McNemar 检验；
    - 分类别的差值；改善、回归、仍失败三类各给代表案例。
-5. **稳定性**：核心子集 6 条在两个版本上各跑 3 次，报告 pass@3、pass^3 与 `S_final` 标准差。改善幅度小于试验间波动时，不宣称提升。
+5. **稳定性**：两个版本都报告每条用例的 pass@3、pass^3 与 `S_final` 标准差。改善幅度小于试验间波动时，不宣称提升。
 6. 最后列出“预期 vs 实测”对照表。
 
-### 4.11 Token 预算
+### 4.11 运行成本记录
 
-粗估：每个会话约 4 次工具调用，Agent 底座 LLM 约 15k token；Judge 两路合计约 8k token。
-
-| 运行 | 会话数 | Agent 底座 LLM | Judge LLM |
-|---|---:|---:|---:|
-| 基线 30 条 | 30 | ≈ 45 万 | ≈ 24 万 |
-| `iter_v2` 30 条 | 30 | ≈ 45 万 | ≈ 24 万 |
-| 核心子集额外 2 次 × 2 版本 | 24 | ≈ 36 万 | ≈ 19 万 |
-| **合计** | 84 | **≈ 126 万** | ≈ 67 万 |
-
-Agent 底座 LLM 的合计**超过单模型约 100 万的免费额度**，因此：
-- Runner 维护 token 账本，达到声明额度的 85% 即停止；
-- 先跑 5 条，实测平均用量后重新估算；
-- 超额时按顺序缩减：先减核心子集的试验次数，再减核心子集条数；基线与 `iter_v2` 的 30 条主评测不缩减。
+每次试验的 token、模型调用次数与耗时都由 Trace 汇总，用作分析切面（Q5）与成本报告；评测规模不受额度约束，不设批量熔断。单轮防失控上限见 §2.2。
 
 ### 4.12 产出与交付物映射
 
@@ -531,11 +547,11 @@ src/tapnow_agent/
 src/tapnow_eval/
   cases.py          # 用例加载与校验
   golden.py         # 期望事实计算与缓存
-  runner.py         # 脚本化多轮、试验次数、token 账本
-  judge.py          # 两路 Judge 的提示词、调用、校验、留痕
+  runner.py         # 脚本化多轮、试验次数、运行清单
+  judge.py          # 三路 Judge 的提示词、调用、校验、留痕
   scorers/          # path.py, grounded.py, completion.py, satisfaction.py
   aggregate.py      # 合成、门禁、故障归类
-  calibration.py    # κ 与溯源精确率
+  calibration.py    # 扰动样本生成与检出率、跨家族 κ、规则与 Judge 交叉核对、人工抽样一致性
   analysis.py       # 切面、分位数、Wilson 区间、η²、预登记检验
   compare.py        # 配对对比、McNemar、bootstrap、pass^k
   export.py         # CSV 与 Markdown 输出、casefile 渲染
@@ -554,7 +570,8 @@ traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, analysi
 - 工具：在生成库上运行，结果与 golden 查询一致；Kitagawa 分解的两项之和等于总变化。
 - 循环：用脚本化的假 LLM 回放预设响应，覆盖六种 `stop_reason`、重复调用缓存、强制收尾（含中途终止时补齐被跳过的调用）、更早轮次工具结果清除。
 - Trace：字段完整、汇总可由 spans 重算、密钥扫描生效。
-- 评分器：数字抽取与溯源的正反例；门禁封顶与故障归类的优先级。
+- 评分器：数字抽取与溯源的正反例；门禁封顶与故障归类的优先级；扰动生成器确实改变了目标内容且只改一处。
+- Trace 写入器：会话中途抛异常时仍写出 `status=crashed` 的记录。
 
 ---
 
@@ -569,8 +586,8 @@ traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, analysi
 | §3.4 统计量级、真实干扰、真值可计算 | §1.1、§1.2、§1.5、§4.3 golden |
 | §3.5 结构化回答与报告图表 | §2.6、§2.8 |
 | §3.6 逐字记录、运行配置、事实与评估分离、基线诚实 | §3、§4.10 |
-| §4.2 多维、门禁、裁判独立、本人标注 | §4.4、§4.5、§4.7、§4.8 |
+| §4.2 多维、门禁、裁判独立、裁判可靠性证据 | §4.4、§4.5、§4.7、§4.8 |
 | §4.3 评测集、dev / holdout、可解释 | §4.3、§4.9 明细表 |
 | §4.4 分层、置信区间、负样本拆解、Case Study、反直觉 | §4.6、§4.9 |
 | §4.5 迭代建议与改后复评、稳定性 | §4.10 |
-| §5 零费用与额度保护 | §2.2 Token 预算、§4.11 |
+| §5 防失控与成本记录 | §2.2 Token 上限、§4.11 |

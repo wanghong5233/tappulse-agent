@@ -88,6 +88,18 @@
 | **Runway 任务 API**（[task failures](https://docs.dev.runwayml.com/errors/task-failures/)）/ **Replicate 预测对象**（[HTTP API](https://replicate.com/docs/reference/http)） | Runway 状态：PENDING / THROTTLED / RUNNING / SUCCEEDED / FAILED / CANCELLED；错误码 `SAFETY.INPUT.*` / `SAFETY.OUTPUT.*` / `ASSET.INVALID` / `THIRD_PARTY.UNAVAILABLE` / `INTERNAL`（可能为空）；`SAFETY.INPUT` 不退款。Replicate 记录 `created_at` / `started_at` / `completed_at` 与 `predict_time` | 状态与错误码体系、退款规则、三段时间戳（拆出排队与运行耗时）。纠正了初稿中调用第三方 API 不可能出现的 `OOM` |
 | **BurstGPT**（Azure 上 121 天真实 LLM 请求流量，[HPMLL/BurstGPT](https://github.com/HPMLL/BurstGPT)）/ **DiffusionDB**（200 万条真实 Stable Diffusion 生成记录，[poloclub/diffusiondb](https://github.com/poloclub/diffusiondb)） | 真实请求时间戳、失败请求、用户哈希与 NSFW 分数 | 只参考分布形状（用户活跃重尾、日内与周周期、突发），不导入数据：领域不同、缺错误码与计费字段、本身也没有标准答案 |
 
+### 3.6 评估形态与 LLM-as-Judge 的可靠性
+
+| 来源 | 做法 | 我们的取舍 |
+|---|---|---|
+| **Agent-as-a-Judge**（Zhuge et al., 2024，[arXiv 2410.10934](https://arxiv.org/abs/2410.10934)） | 用 Agent 评 Agent：评判者自主浏览工作区、定位证据后判定，适合证据散落在环境中的开发类任务 | 不采用：本项目的证据已逐字封闭在 Trace 中，无需探索；自主评判引入路径随机性，与“幻觉叠幻觉”同向 |
+| **DeepEval DAG 指标**（[docs](https://deepeval.com/docs/metrics-dag)） | 把复杂判断拆成由是/否小问题组成的判定树，大模型只回答单个节点 | 采用其思想：评估是固定工作流，Judge 只回答是/否检查项与有限类别 |
+| **Hamel Husain：LLM-as-a-Judge 实践**（[hamel.dev](https://hamel.dev/blog/posts/llm-judge/)） | 二元通过/不通过比 1–5 分更可靠；先写评语再下结论 | `coverage_quality` 由 1–5 量表改为 4 个是/否检查项；每项先引用证据 |
+| **Judging the Judges**（Thakur et al., 2024，[arXiv 2406.12624](https://arxiv.org/abs/2406.12624)） | 百分比一致率会高估 Judge 质量，应看 Cohen's κ；Judge 普遍偏宽松 | 一致性一律报 κ；量规逐项写明不通过条件 |
+| **Finding Blind Spots in Evaluator LLMs**（Doddapaneni et al., 2024，[arXiv 2406.13439](https://arxiv.org/abs/2406.13439)） | 对答案做已知方向的扰动，检验评估模型能否察觉 | 零人工的扰动测试：插假数字、换错主导切片、“相关”改“导致”、删口径声明 |
+| **PoLL：Replacing Judges with Juries**（Verga et al., 2024，[arXiv 2404.18796](https://arxiv.org/abs/2404.18796)） | 多个不同家族的小模型组成评审团，比单一大模型 Judge 偏差更小 | 第二家族 Judge 复评基线，用跨家族 κ 作可靠性证据 |
+| **MT-Bench / Chatbot Arena**（Zheng et al., 2023） | 系统记录 Judge 的位置偏好、长度偏好、自我偏好；给参考答案可提升判分 | 不做两两比较以规避位置偏好；量规抑制长度偏好；Judge 换家族；Judge B 提供 golden 事实 |
+
 ---
 
 ## 4. 既往个人笔记与实战教训迁移
@@ -118,9 +130,9 @@
 | # | 风险 | 依据 | 修正 |
 |---|---|---|---|
 | 1 | **默认模型会扣费** | [百炼新人免费额度](https://help.aliyun.com/zh/model-studio/new-free-quota)（2026-12-02 更新）：仅华北 2（北京）、每模型约 100 万 Token、90 天、输入输出合计；`qwen-plus` / `qwen-turbo` / `qwen-max` 等于 2026-10-29 起不再给新用户额度，额度用完自动转按量付费 | 以控制台「免费额度」页为准选模型；开启「免费额度用完即停」；被测与 Judge 分用两个模型以使用两份独立额度 |
-| 2 | **Token 预算可能超单模型额度** | 粗估一轮 30 条 × 约 5 次模型调用 × 平均 3–4k token ≈ 50–60 万；基线 + 改后复评 + 多次运行合计超过 100 万 | 工具输出截断、历史中只保留工具结果摘要；多次运行只在核心子集上做；每次运行累计 token 并在超出预算前停止 |
-| 3 | **样本量下分层结论不稳** | 每层 6 条时，3/6 失败的 95% Wilson 区间约为 19%–81% | 分层结果附置信区间，只作方向性结论；改后复评用同一样本的配对比较；核心子集同一输入重复运行 3 次，区分随机波动与真实提升 |
-| 4 | **Judge 独立性被高估，D4 与 D2/D3 重复计分** | 同家族模型盲点相近；D4 若也由同一 Judge 生成，会与 D2/D3 高度相关 | Judge 换不同家族；D4「用户下一句」由本人对基线 30 条逐条标注（题面原意是"自己当用户"），Judge 另生成一份，两者对比得到人机一致率 |
+| 2 | ~~Token 预算可能超单模型额度~~（已撤销） | 原按单模型约 100 万新人额度估算；用户确认账号额度达数百万且国产模型按量费用极低，额度不构成约束 | 不再按额度缩减评测规模；全部 30 条用例每版本跑 3 次；仅保留单轮 token 上限防失控 |
+| 3 | **样本量下分层结论不稳** | 每层 6 条时，3/6 失败的 95% Wilson 区间约为 19%–81% | 分层结果附置信区间，只作方向性结论；改后复评用同一样本的配对比较；每条用例重复运行 3 次，区分随机波动与真实提升 |
+| 4 | **Judge 独立性被高估，D4 与 D2/D3 重复计分** | 同家族模型盲点相近；D4 若也由同一 Judge 生成，会与 D2/D3 高度相关 | Judge 换不同家族；模拟用户的 Judge 不看标准答案；48 小时内无法大规模人工标注，可靠性改由扰动测试与跨家族复评证明，本人只抽 10 条做方向性校准（见 §3.6） |
 | 5 | **改后复评在同一 30 条上调参，属于样本内评估** | 《Agent 概念速查》§6.5：开发时看的集合与最后报告的集合分开 | 划分开发集与留出集（如 20 / 10）；改动只依据开发集，留出集只在最终复评时运行一次 |
 | 6 | **埋入的异常过于直白，评估变成"找到我藏的答案"** | 单一明显异常一次下钻即可命中，无法区分 Agent 是否真的在分析 | 增加干扰：① 结构变化型波动（某段时间免费用户占比上升拉高整体失败率，但各分组失败率不变，即辛普森效应）；② 与异常同时段的无关波动；③ 脏数据落在异常窗口内 |
 | 7 | **专用工具过强，Agent 退化为固定流水线** | `detect_metric_anomaly` + `drilldown_segment` 若直接返回"根因"，模型只需按顺序调用，轨迹差异小，也容易被看成脚本 | 工具只返回数据不返回结论；下钻一次只拆一个维度，下一层由 Agent 根据结果决定；通用只读 SQL 保持为主工具 |
