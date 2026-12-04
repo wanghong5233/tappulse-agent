@@ -355,7 +355,8 @@ flowchart TB
   split: dev                     # dev | holdout
   category: multi_hop_rca
   clarity: clear                 # clear | vague
-  pattern: E1                    # 对应 §1.5 的埋入模式，可空
+  patterns: [E1, N1]             # 对应 §1.5 的埋入模式，可空
+  intent: "…"                    # 设计意图，一句话
   tool_budget: 6
   required_tools: [[metric_timeseries, run_sql], [compare_segments]]   # 每组至少命中一个
   forbidden_tools: []
@@ -366,9 +367,10 @@ flowchart TB
       expect: [answer]
   golden_facts:
     - id: dominant_segment
-      sql: "SELECT ..."          # 在库上执行得到期望值
-      kind: category             # category | number | date_range
-      tolerance: null
+      sql: "SELECT ..."          # 在库上执行得到期望值，可用 {T}（去重任务表）与 {metric:<key>}（注册表口径）
+      kind: category             # category | number | date_range | quantile（需 q）
+      tolerance: null            # number / quantile 的相对容差
+      turn: 2                    # 可选：该事实属于第几轮，缺省则在全部轮次的回答里找
   must_not_claim:
     - "11-05 的 flux-3 配置变更导致了异常"
 ```
