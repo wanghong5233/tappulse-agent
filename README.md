@@ -12,6 +12,7 @@ DIY LLM Agent（任务一）与 Agent 评估体系（任务二）完整工程实
 ├── tests/                   # 单元测试
 ├── data/                    # 本地评测数据
 ├── traces/                  # Agent 运行产生的 JSONL trace
+├── docs/                    # 工程调研、架构设计与进度账本（STATUS / RESEARCH / ARCHITECTURE / pitfalls）
 ├── deliverables/            # 对齐题面结构的中文交付文档与起止时间记录
 │   ├── 任务一/
 │   ├── 任务二/
