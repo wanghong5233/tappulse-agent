@@ -17,29 +17,47 @@
 ### 0.1 组件与数据流
 
 ```mermaid
-flowchart LR
-    subgraph DataLayer[数据层]
+flowchart TB
+    subgraph DataLayer[1. 数据层]
+        direction LR
         GEN[generate_db.py<br/>固定种子] --> DB[(tappulse.db<br/>任务流水 / 发布日志 / 口径字典)]
     end
-    subgraph AgentRuntime[Agent 运行时]
+
+    subgraph AgentRuntime[2. Agent 运行时]
+        direction LR
         CLI[CLI 会话] --> SES[Session<br/>多轮上下文]
         SES --> LOOP[Agent Loop]
         LOOP <--> LLM[被测模型<br/>OpenAI 兼容接口]
         LOOP --> REG[Tool Registry<br/>校验 / 守卫 / 截断]
-        REG --> DB
     end
+
+    REG --> DB
     LOOP --> REC[Trace Recorder] --> TR[(traces/run/sessions.jsonl)]
-    subgraph EvalPipeline[评估流水线]
-        CASES[eval_cases.yaml] --> GOLD[Golden Facts<br/>查询计算真值]
-        CASES --> RUN[Runner<br/>脚本化多轮 / 多次试验]
-        TR --> SC[Scorers<br/>规则 + 两路 Judge]
+
+    subgraph EvalPipeline[3. 评估流水线]
+        direction TB
+        subgraph EvalInputs[用例与运行]
+            direction LR
+            CASES[eval_cases.yaml] --> GOLD[Golden Facts<br/>查询计算真值]
+            CASES --> RUN[Runner<br/>脚本化多轮 / 多次试验]
+        end
+        subgraph EvalScoring[评分与聚合]
+            direction LR
+            SC[Scorers<br/>规则 + 两路 Judge] --> AGG[合成 / 门禁 / 故障归类]
+            HUM[本人标注] --> CAL[Judge 校准]
+            SC --> CAL
+        end
+        subgraph EvalOutputs[分析与对比]
+            direction LR
+            ANA[分层分析]
+            CMP[改前改后配对对比]
+        end
         GOLD --> SC
-        SC --> AGG[合成 / 门禁 / 故障归类]
-        AGG --> ANA[分层分析]
-        AGG --> CMP[改前改后配对对比]
-        HUM[本人标注] --> CAL[Judge 校准]
-        SC --> CAL
+        AGG --> ANA
+        AGG --> CMP
     end
+
+    TR --> SC
     RUN --> SES
     GOLD --> DB
 ```
@@ -278,7 +296,7 @@ run_turn(session, user_text):
 ### 4.2 流程
 
 ```mermaid
-flowchart LR
+flowchart TB
     C[eval_cases.yaml] --> G[golden.py<br/>库上计算期望事实]
     C --> R[runner.py<br/>按 split / trial 跑会话]
     R --> T[(sessions.jsonl)]
@@ -290,7 +308,8 @@ flowchart LR
     S1 & S2 & S3 & S4 --> A[aggregate.py<br/>合成 / 门禁 / 故障归类]
     A --> N[analysis.py<br/>分层 / 分位数 / 置信区间]
     A --> P[compare.py<br/>配对对比 / 稳定性]
-    H[human_labels.csv] --> K[calibration.py<br/>κ 一致性]
+    S2 & S3 & S4 --> K[calibration.py<br/>κ 一致性]
+    H[human_labels.csv] --> K
 ```
 
 ### 4.3 评测集
