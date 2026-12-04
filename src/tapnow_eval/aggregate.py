@@ -69,6 +69,7 @@ class TrialScore:
     judge_errors: list[str] = field(default_factory=list)
     flags: dict[str, bool] = field(default_factory=dict)
     metrics: dict[str, Any] = field(default_factory=dict)
+    judges: JudgeOutputs = field(default_factory=JudgeOutputs)
 
     def to_row(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -226,7 +227,11 @@ def score_session(
             "latency_ms": record["metrics"]["latency_ms"],
             "input_tokens": record["metrics"]["input_tokens"],
             "output_tokens": record["metrics"]["output_tokens"],
+            "tool_budget": case.tool_budget,
+            "over_budget": dims["D1"].evidence["over_budget"] > 0,
+            "patterns": ",".join(case.patterns),
         },
+        judges=judges,
     )
 
 
