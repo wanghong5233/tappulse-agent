@@ -13,17 +13,18 @@
 
 ## 当前阶段
 
-**分模块契约对齐复核中 · §1 数据层与 §2–§3（Agent Runtime & Trace）已完成对齐收口，待复核 §4（评估流水线）后统一重跑最终基线**
+**全链路三段契约对齐复核已全部收口并提交（§1 数据层 / §2–§3 运行时与 Trace / §4 评估流水线与用例校准），就绪启动新库干净基线**
 
 - **三路轻量模型（均已实测通过 `pytest -m live`）**：Agent 底座 `qwen3.7-flash` ｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
 - **§1 数据层复核与修正已闭环（commits `0efb2cb`、`7c1e24e`）**：
   - 修复 `D1` 同日原地重发、移除 `E1/E3` 人工流量强灌、补齐 24 小时连续日内分布与状态机一致性，新库指纹 `e6bbbc9481f2...`，并沉淀 `data/README.md` 与 `data/figures/` 四联分布看板。
-- **§2–§3 Agent Runtime 与 Trace 复核与骨架加固已完成（待审阅提交）**：
-  - 确立 `trace.py` 留在 `tapnow_agent` 作为单向生产端并将 Span 属性拼装下沉至 `TraceRecorder` 语义方法；引入 `PromptBuilder` 四层组装（预留外部上下文槽，不引入动态 Skill 以防退化为软编码脚本）。
-  - 重构四维上下文管理（Pinning 保护 `get_schema` / `lookup_metric` 会话级元数据、跨轮立即裁剪报错/缓存废步骤、确定性微摘要压缩、可插拔 `ArtifactStore` 外置保存未截断完整结构化产出）。
-  - 新增显式工具权限状态机 `permissions.py`（`proposed -> policy_eval -> allowed / approval_required / denied -> blocked / aborted`），修复同轮二次越权零重试阻断（`permission_abort`）与夹杂普通查询洗白计数漏洞；补齐 CLI `/report` 与 `report` 子命令、Trace `cache_hits` 拆分、`Filters` 空值说明与 `AIza` / 活跃环境变量密钥扫描（离线单测增至 149 条全绿）。
-- **注意**：仓库中现有的 `traces/baseline_v1/` 对应旧数据指纹 `9a5bfcbc59a2...`；待 §4（评估流水线）代码复核完毕后，一次性重跑干净的 `baseline_v1`，随后完成 10 条盲标与单点迭代。
-- **下一步**：审阅并提交 §2–§3 改动 → 复核 `ARCHITECTURE.md` 第三部分（§4 评估流水线与评分校准）与 `src/tapnow_eval/` 源码的一致性 → 统一重跑最终基线。
+- **§2–§3 Agent Runtime 与 Trace 复核与骨架加固已闭环（commits `f254864`、`508dda8`）**：
+  - `TraceRecorder` 收敛全部 OTel 语义组装；引入 `PromptBuilder` 四层组装与四维上下文管理（Pinning 保护会话级元数据、跨轮裁剪报错/缓存废步骤、确定性微摘要压缩、`ArtifactStore` 外置保存完整原表）；落地 `permissions.py` 显式权限状态机与同轮二次越权零重试阻断（`permission_abort`），补齐 CLI `/report` 与 `report` 子命令。
+- **§4 评估流水线与评测集攻防校准已闭环（commits `db2780a`、`848a14e`）**：
+  - 核实系统提示词与工具契约对 30 条评测用例零泄题；将首轮旧库 `baseline_v1`（commit `734dbad`）暴露的真实“歪尺子”案例归档至 `docs/pitfalls/01-evaluator-calibration-pitfalls.md`，并清理旧库 `traces/baseline_v1/` 与空白标注模板，准备在新库上同口径重跑。
+  - 修复 5 类评估器盲区：空集 `kind: empty` 与拒绝型可选事实 `required: false`（消除 `edge_01` 如实报无数据反得 60 分、`0/0=0` 得 96 分的分数倒挂及 `edge_02` 误触 `G5`）；中文紧邻裸数字边界与按 `unit` 量纲匹配（堵住 `×100 / ÷1000` 跨量纲碰撞、错年放行与否定词枚举误判）；幽灵 `[S#]` 引用确定性规则拦截、按轮次隔离证据池及 `G1`（伪造查库）与 `G2`（写删越权）解耦；全链路 `data_fingerprint` 跨库混评硬锁、`--trial` 独立落盘与 `planned_trials` 分母防虚增；`calibrate` 默认锁定 `dev` 防 `holdout` 泄漏并对齐 `dq_04` / `ctl_01` / `rca_05` 工具与真值口径。
+- **录屏候选素材备忘**（仅留状态备忘，不入交付物）：① `qwen3.7-flash` 零工具调用捏造 `[S1]` 幽灵引用被 D2 规则与 `G1` 当场拦截的原始 Trace 对照；② `edge_01` 空集 `0/0` 分数倒挂在评估器校准前后的真实 `git show` 排障闭环。
+- **下一步**：在新库（`e6bbbc9481f2...`）上统一运行干净的 `baseline_v1`（`30×3` + 双裁判校准 + 扰动测试 + `dev` 10 条盲标）→ 基于 `dev` 故障主类落地 1 条单点迭代 `iter_v2` 并完成配对复评与交付文档收口。
 
 ## 后续主干路线
 
