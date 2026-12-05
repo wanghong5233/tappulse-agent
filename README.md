@@ -55,20 +55,29 @@ python data/generate_db.py
 
 ### 2. 运行任务一：TapPulse 自主数据诊断 Agent
 
-```bash
-# 方式 A：单次提问（实时回显每步工具调用 [S#] 并将 OTel Trace 写入 traces/adhoc/sessions.jsonl）
-python -m tapnow_agent ask "11 月 18 号前后失败率是不是出问题了？帮我查查原因"
+安装后可直接输入极简命令 `tappulse`（或 `python -m tapnow_agent`）进入交互式诊断终端：
 
-# 方式 B：多轮交互式会话（支持追问下钻；输入 /report 确定性导出含折线图与贡献图的 Markdown 报告）
-python -m tapnow_agent chat
+```bash
+# 方式 A（推荐）：零参数直接进入多轮交互式会话
+# 内置快捷指令：/trace 查看本轮轨迹摘要 | /report 导出图表报告 | /new 新会话 | /exit 退出
+tappulse
+
+# 方式 B：单次提问（实时流式回显工具调用树并将 OTel Trace 写入 traces/adhoc/sessions.jsonl）
+tappulse ask "11 月 18 号前后失败率是不是出问题了？帮我查查原因"
 
 # 方式 C：从已有会话轨迹直接渲染可视化报告与 PNG 图表
-python -m tapnow_agent report --trace-dir traces/baseline_v1 --trace-id baseline_v1.rca_04.t1
+tappulse report --trace-dir traces/baseline_v1 --trace-id baseline_v1.rca_04.t1
+
+# 方式 D：直接挂载自有业务数据文件（任意 SQLite .db 或本地 .csv，自动动态自省表结构并开启只读沙箱）
+tappulse --db path/to/your_business_data.csv
 ```
 
 ### 3. 运行任务二：离线评估、信度校准与改后配对复评
 
 ```bash
+# 零参数快速总览：裁判信度校准 + 改前 vs 改后（baseline_v1 → iter_v2）跨切分复评与翻转明细
+tappulse-eval
+
 # 1) 批量运行 30 条评测用例 × 3 次独立试验
 python -m tapnow_eval run --run-version baseline_v1 --trials 3 --workers 4
 

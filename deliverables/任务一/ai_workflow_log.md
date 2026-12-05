@@ -157,3 +157,38 @@
   3. **真实查库后暴露二阶“剥洋葱效应”与单题采样回归**：`iter_v2` 全量 90 次会话中守卫触发 32 次，使零工具幽灵引用失败从 `35/90`（`dev` `24/60`、`holdout` `11/30`）彻底清零至 `0/90`，合法只读拒绝 `edge_02` `3/3` 零误伤放行；但模型进入 4 步以上长链路后（平均工具调用 `1.94 → 3.49` 步），原本被零步偷懒掩盖的 `causal_overclaim` 从 `5` 次升至 `11` 次（其中 `holdout` 的 `amb_04` 因 `t1/t3` 多查一步任务量时序后将量价同步上涨过度表述为因果而发生唯一 1 例多数决回退），且未改动的 `simple_01/03` 未去重 `COUNT(*)` 6 次 `G5` 封顶原样复现，清晰锁定了下一轮静态 SQL Lint 与工具输出去歧义方向。
 - **验收**：`dev` 试验通过率 `38.3% → 60.0%`（配对均值差 `+15.84`，95% CI `[+6.20, +26.37]`），首次解封 `holdout` 试验通过率 `36.7% → 56.7%`（均值差 `+12.88`，95% CI `[+2.53, +22.32]`），全量 30 题配对均值差 `+14.85`（95% CI `[+7.63, +22.96]`，多数决翻转 `1` 败 vs `8` 胜，精确 McNemar `p = 0.0391 < 0.05`，剔除不可靠维度 `D4` 后三个切分试验通过率均稳健上升）；导出含 180 行双版本对照的 `deliverables/任务二/评估结果表.csv` 与 `改后复评.md`，`ruff check src tests` 零告警，离线单测增至 158 条全绿。
 
+## [2026-12-06 00:44 | 阶段：终端产品可用性收口与外部数据源即插即用扩展] 收敛零参数交互入口，补齐外部 CSV/SQLite 动态自省与评估总览看板
+
+- **任务拆解**：围绕命令行产品的开箱即用性与真实业务数据接入能力，剔除依赖长串 `python -c` 临时脚本拼凑轨迹或统计表的反模式，在 `pyproject.toml`、`tapnow_agent` 与 `tapnow_eval` 中收敛统一的零参数终端入口（`tappulse`、`tappulse-eval`），并支持直接挂载外部自有 `.csv` 或任意 SQLite 数据库完成只读诊断。
+- **关键 Prompt / 约束**：
+  - 交互形态须符合日常命令行工具直觉：零参数直进多轮会话，内置 `/trace`、`/report`、`/new`、`/help`、`/exit` 快捷指令；离线评估入口直接输出裁判校准、跨切分配对统计与显著翻转明细。
+  - 在不改动任何既有工具 JSON Schema（保持 `tool_schema_sha256` 与已落盘评测 `run_manifest.json` 严格一致）的前提下，使 `--db` 支持任意外部 SQLite 库或本地 CSV 文件即插即用。
+- **踩坑与纠偏**：
+  1. **`_TurnDisplay` 误对 `None` 参数检测 `isatty()` 导致真实终端丢失流式指示器**：`cli.py` 中 `_TurnDisplay.__init__(out=None, err=None)` 先将 `self.out = sys.stdout` 赋值，随后却调用 `_supports_ansi(out)` 传入原始 `None`，导致未设强制环境变量的真实交互终端退化为无颜色纯文本模式。改为检测 `_supports_ansi(self.out)` 与 `_supports_ansi(self.err)`。
+  2. **Windows 下临时 CSV 导入库句柄未释放与外部表缺失异常分类错误**：新增 `--db *.csv` 自动导入临时 SQLite 时，`with sqlite3.connect(tmp_db) as conn:` 仅提交事务而不关闭文件句柄，在 Windows 退出 `TemporaryDirectory` 时触发 `PermissionError: [WinError 32]`；同时对外部库误调预置业务表工具（如 `metric_timeseries` 查询 `metric_glossary`）会抛出未捕获 `sqlite3.OperationalError: no such table`。改为显式 `try/finally: conn.close()` 释放句柄，并在 `Registry._run` 将缺表异常统一封装为 `retryable=True` 的结构化 `invalid_args` 提示引导模型切换至 `get_schema` + `run_sql`。
+- **验收**：`tappulse` 与 `tappulse-eval` 零参数入口、`/trace` 轨迹检查与外部 CSV/SQLite 动态自省单测全部补齐并通过，`ruff check src tests` 零告警，全量离线单测增至 160 条全绿。
+
+## [2026-12-06 02:14 | 阶段：交互可观测性缺陷修复] 重构 `/trace` 为 OTel 三级渐进式披露瀑布视图并补齐离线查轨迹命令
+
+- **任务拆解**：在多轮实机诊断中发现既有 `/trace` 展示存在产品级遗留缺陷（仅渲染最后一轮吞掉前序轨迹、SQL 截断至 76 字符无法核验口径、报错步骤硬编码绿色成功标记），对照 OpenTelemetry Waterfall、Langfuse Inspector 与主流终端 Agent 交互范式，在独立视图模块 `src/tapnow_agent/trace_view.py` 中重构三级渐进式披露视图，并补齐离线 `tappulse trace` 子命令。
+- **关键 Prompt / 约束**：
+  - 严禁闭门自创非标格式，严格消费既有 `sessions.jsonl` 的 OTel GenAI Span 结构（`invoke_agent` / `chat` / `execute_tool` / `guardrail` / `context_compaction`），保持 Trace Schema 零变动、任务二评估零耦合。
+  - 平衡终端可读性与完整信息量：L1（`/trace`）按轮次展示全会话瀑布树、Token/延迟汇总、真实成功/失败/缓存状态与完整不截断 SQL；L2（`/trace S#`）下钻单步 Span 元数据、完整入参与格式化返回载荷；L3（`/trace <轮号>` / `/trace full`）支持按轮过滤或展开返回摘要。
+- **踩坑与纠偏**：
+  1. **旧版 `/trace` 吞掉首轮错误 SQL 且报错步骤误标绿勾**：在两轮连续核查对话中，Turn #1 执行了未去重 `SELECT COUNT(*)`、Turn #2 执行了去重 `COUNT(DISTINCT task_id)`；旧版 `_print_trace_summary` 只取 `turns[-1]` 导致复查时只能看到第二轮 SQL，同时将 `ok=False` 的步骤写死为绿色 `✓`。重构后默认按时间序展开全会话轮次，并按 `cache_hit` / `ok` / `error.type` 区分图标与报错提示，同步修正 `/new` 重建会话时丢失外部 `--db` 上下文提示的遗漏。
+  2. **离线回放汇总误显 `llm_calls=0` 与 Python 3.10 f-string 嵌套引号语法报错**：首次对已落盘 `traces/iter_v2/sessions.jsonl` 执行 `tappulse trace` 验收时，因顶层 `session.metrics` 不直接保存 `llm_calls` 键，头部汇总误显为 `0`；改为在缺省时由 `chat` Span 计数派生，并消除 Python 3.10 不支持的 f-string 嵌套转义引号。
+- **验收**：离线抽检 `traces/iter_v2` 真实会话的 L1 瀑布树与 L2 单步详情渲染准确，`tests/test_report.py` 新增三级视图与 `tappulse trace` 离线子命令回归单测，`ruff check src tests` 零告警，离线单测增至 161 条全绿。
+
+## [2026-12-06 02:34 | 阶段：工具契约层迭代修复] 审计 `ARCHITECTURE.md` 工具机制 Gap，从 Schema 与静态校验层根治重复日志静默虚高
+
+- **任务拆解**：针对实机排查中复现的 `2026-11-19` `flux-3` 任务量静默多算问题（裸 `SELECT COUNT(*)` 返回 `452`，按 `task_id` 去重后真值为 `324`，虚高 `+39.5%`），逐条对照 `docs/ARCHITECTURE.md` §2 与实际代码（`permissions.py`、`registry.py`、`catalog.py`、`quality.py`、`loop.py`）复核工具权限状态机与契约实现差距，明确否决仅靠提示词软描述的修补路线，直接从工具契约与 Schema 层面落地修复（对应任务二《迭代建议.md》P1 建议二）。
+- **关键 Prompt / 约束**：
+  - 区分架构已落地与真实实现 Gap：确认权限状态机（`PermissionGate` + SQLite `set_authorizer`）与统一校验注册层无实现缺口，避免过度工程改动状态机；聚焦工具契约本身的两个真缺陷（`generation_tasks` 非唯一主键未透传至 `get_schema`/`run_sql`、`profile_data_quality.columns` 缺少防呆说明诱发传 `columns=["task_id"]` 报 `invalid_args`）。
+  - 严守离线基线边界：本轮热修不改动已冻结的 `baseline_v1 → iter_v2` 90 vs 90 盲测轨迹与 `loop.py` 守卫逻辑，保持单变量评估归因纯净。
+- **踩坑与纠偏**：
+  1. **外部自定义 CSV 挂载下的两类真实取数陷阱**：将外部业务演示样例表规范化为 120 行 `data/sample_ad_creative.csv` 实测时，发现两处问题——① 未附外部数据源运行时提示时模型易对陌生字段停下反问或仅凭 `get_schema` 3 行抽样估算全表指标；② 费用列命名为 `total_tapies` 诱导轻量模型在 SQLite `GROUP BY` 中省略 `SUM()` 算错单条成本。在 `cli.py` 仅对外部 `--db` 会话追加运行时查询指引（零影响默认库与评估集），并将样例表列名规范为 `tapies_cost` 后实测全表 6 组聚合值 100% 精确。
+  2. **从工具契约根治裸 `COUNT(*)` 漏去重与 `profile_data_quality` 参数试错**：在 `src/tapnow_agent/tools/catalog.py` 为 `get_schema` 新增结构化 `primary_key_notes`（显式声明 `generation_tasks.task_id` 存在日志重发重复行，聚合须用 `COUNT(DISTINCT task_id)` 且按自然日使用分区列 `created_date`），并在 `run_sql` 新增确定性静态检查 `_check_dedup_warning()` 对扫描 `generation_tasks` 的未去重 `COUNT(*)/SUM(/AVG(` 返回非阻断 `warning`；同时在 `src/tapnow_agent/tools/quality.py` 的导出参数 Schema 中明确说明重复 `task_id` 始终自动检查、无需在 `columns` 传入 `task_id`。
+- **验收**：`tests/test_tools.py` 新增 `test_schema_pk_notes_and_run_sql_dedup_warning` 锁定契约行为，`ruff check src tests` 零告警，全量离线单测增至 162 条全绿；实机重启 `tappulse` 同题复测「11月19日 flux-3 的任务量是多少？」，Agent 自动改写 `SELECT COUNT(DISTINCT task_id) ... WHERE created_date = '2026-11-19'` 准确输出去重真值 **`324`**。
+
+
+
