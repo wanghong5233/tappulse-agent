@@ -103,3 +103,14 @@
   2. **空集边界**：子代理发现某个 split 过滤后一条评分都没有时，现有 `analyse` / `with_bands` 会在 `tool_calls` 列上 `KeyError`；它在命令行层拦成退出码 2，没有改分析代码。该边界保留为已知限制。
 - **验收**：新增 `tests/test_export.py`（CSV 列齐全、评分 JSON 往返无损、casefile 含每个 span、blind 无评分信息）、`tests/test_report.py`（图表数字等于工具返回值）、`tests/test_cli.py`（holdout 封存、compare、calibrate）；全量 136 条测试与 ruff 通过（commit `081b27a`）。
 
+## [2026-12-05 12:44 | 阶段：任务二实现] 真实 Judge 首次打分：主 Judge 把自己已核实的论断也列成“无依据”，一条正确回答的 D2 被打到 0
+
+- **任务拆解**：`.env` 就绪后先核对三个模型 ID 在百炼上都存在（`GET /models` 共 195 个，三者均在列），跑实时合约检验（工具调用、`tool_choice="none"`、思考开关、`seed`，6 条通过），再用 3 条 dev 用例（`simple_01`、`rca_01`、`edge_02`）各跑 1 次，由主 Judge（DeepSeek）与复评 Judge（Kimi）分别打分，目的是在批量基线前确认 Judge 提示词能被真实模型正确执行。
+- **关键 Prompt / 约束**：Judge A 的提示词写明“只列出有问题的论断；没有问题就返回空列表”；D2 公式按 §4.4 `100·support_rate − 20·n_minor − 25·has_causal_overclaim`，不改公式。
+- **踩坑与纠偏**（AI 自检发现，未经人工提示）：
+  1. **现象**：`rca_01` 规则溯源 `support_rate = 1.00`（73 条数字论断全部能在工具返回里找到），Judge A 却返回 21 条 `minor`，D2 被扣到 0，失败类别被标为 `hallucination`，总分 35。
+  2. **读 Judge 原始输出**：21 条里大多数的 `reason` 自己写着“该论断有依据”。例如 `quote` 为“kling-o3 日级数据 [S8]：11/25 失败 131（其中 TU 118）…”，`reason` 为“S8 中 11/25 failed 为 131、tu 为 118 …，该论断有依据”，但 `type = unsupported_fact`、`severity = minor`，因为 schema 里只有“type/severity”，没有“这条到底有没有问题”这一栏，模型被格式逼着把每条核对过的论断都填成问题。真正的小瑕疵只有 2 条（“z≈2”实为 1.9、“各组合 38%–43%”不全成立）。
+  3. **处理**：给 Judge A 的 claim 增加必填的 `verdict`（`supported` / `unsupported`），提示词改为核对后有依据的不要列入、若仍列入必须写 `supported`；`judge_a` 只保留 `unsupported`，原始输出仍逐字留在 `judge_calls.jsonl`；提示词版本升到 `judge_v2`；新增单测固定“自称 supported 的不计分、原始输出仍在日志里”。同一份会话重评：D2 由 0 变 60，失败类别由 `hallucination` 变为 `loop_or_abort`（`rca_01` 实际问题是用了 19 次工具调用、超过预算 9、触发 `max_steps`），总分 35 → 50（commit `b2caebb`）。
+  4. **仍需观察**：该修复只验证了一条会话；复评 Judge（Kimi）在同一输入上对 Judge A 只给出 966 个输出 token，而 DeepSeek 是 2945，两者在基线上的 A 判定分歧会在 κ 与规则交叉核对里量化，不据 1 条下结论。
+- **验收**：三个模型在温度 0、关思考、`seed` 下均无报错，6 个 Judge 调用 + 9 个复评调用首次均解析成功；全量 137 条测试与 ruff 通过。此条可作为录屏素材：先展示 Judge 原始输出里“有依据却被判无依据”的 `reason`，再展示修复前后同一会话的 D2 差异。
+
