@@ -1,0 +1,10 @@
+title = "TapNow secret detection"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "dashscope-api-key"
+description = "Alibaba Cloud Model Studio (DashScope) API key"
+regex = '''sk-[a-zA-Z0-9]{32}'''
+keywords = ["sk-"]
