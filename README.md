@@ -87,7 +87,7 @@ python -m tapnow_eval compare --base baseline_v1 --new iter_v2 --split holdout -
 
 # 6) 渲染单条轨迹完整分析档案 / 导出中文《评估结果表.csv》
 python -m tapnow_eval casefile baseline_v1.dq_01.t1 --run-version baseline_v1
-python -m tapnow_eval export-table --run-versions baseline_v1 --split dev
+python -m tapnow_eval export-table --run-versions baseline_v1,iter_v2 --split all --unseal
 ```
 
 ### 4. 代码检查与离线单元测试
