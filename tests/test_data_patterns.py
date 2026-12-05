@@ -414,3 +414,89 @@ def test_p_cost_stable(conn: sqlite3.Connection) -> None:
     assert a > 0 and b > 0 and c > 0
     assert abs(b - a) / a < 0.25
     assert abs(c - a) / a < 0.25
+
+
+def test_realism_invariants_and_no_cross_date_corruption(conn: sqlite3.Connection) -> None:
+    # D1 duplicates must be same-day log redeliveries (zero cross-date task_id collisions)
+    cross_date = conn.execute(
+        """
+        SELECT COUNT(*) FROM (
+          SELECT task_id FROM generation_tasks
+          GROUP BY task_id HAVING COUNT(DISTINCT created_date) > 1
+        )
+        """
+    ).fetchone()[0]
+    assert cross_date == 0
+
+    # Zero negative queue latencies; queued-then-canceled tasks never carry completed_at
+    neg_queue = conn.execute(
+        "SELECT COUNT(*) FROM generation_tasks "
+        "WHERE started_at IS NOT NULL AND started_at < created_at"
+    ).fetchone()[0]
+    assert neg_queue == 0
+    ghost_completed = conn.execute(
+        "SELECT COUNT(*) FROM generation_tasks "
+        "WHERE status='canceled' AND started_at IS NULL AND completed_at IS NOT NULL"
+    ).fetchone()[0]
+    assert ghost_completed == 0
+
+    # Plan concurrency hierarchy reflected in mean queue latency: free > basic > pro > ultimate
+    q_rows = dict(
+        conn.execute(
+            """
+            SELECT u.plan, AVG((julianday(t.started_at) - julianday(t.created_at)) * 86400000)
+            FROM generation_tasks t JOIN users u ON u.user_id = t.user_id
+            WHERE t.started_at IS NOT NULL GROUP BY u.plan
+            """
+        ).fetchall()
+    )
+    assert q_rows["free"] > q_rows["basic"] > q_rows["pro"] > q_rows["ultimate"]
+
+    # Smooth 24-hour diurnal curve (every hour 00..23 active; 20:00-23:59 evening peak)
+    hours = dict(
+        conn.execute(
+            "SELECT SUBSTR(created_at, 12, 2), COUNT(*) FROM generation_tasks GROUP BY 1"
+        ).fetchall()
+    )
+    assert len(hours) == 24 and min(hours.values()) >= 200
+    evening_share = sum(hours[f"{h:02d}"] for h in (20, 21, 22, 23)) / sum(hours.values())
+    assert 0.30 <= evening_share <= 0.48
+
+    # Heavy-tail user distribution: top 10% users contribute ~50% of tasks
+    user_counts = [
+        r[0]
+        for r in conn.execute(
+            "SELECT COUNT(*) FROM generation_tasks GROUP BY user_id ORDER BY 1 DESC"
+        ).fetchall()
+    ]
+    n_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    top10_share = sum(user_counts[: n_users // 10]) / sum(user_counts)
+    assert 0.45 <= top10_share <= 0.56
+
+    # October per-model baseline failure rates span ~3%-8% with clear differentiation
+    oct_rates = [
+        r[1]
+        for r in conn.execute(
+            """
+            SELECT model, SUM(status='failed') * 1.0 / SUM(status IN ('succeeded','failed'))
+            FROM generation_tasks WHERE created_date BETWEEN '2026-10-01' AND '2026-10-31'
+            GROUP BY model
+            """
+        ).fetchall()
+    ]
+    assert min(oct_rates) >= 0.03 and max(oct_rates) <= 0.085
+    assert max(oct_rates) - min(oct_rates) >= 0.03
+
+    # No artificial slice volume spike on E1 rollback day (11-21)
+    n_base = conn.execute(
+        "SELECT COUNT(DISTINCT task_id) / 7.0 FROM generation_tasks "
+        "WHERE model='seedance-2.5' AND resolution='1080p' AND task_type='image_to_video' "
+        "AND created_date BETWEEN '2026-11-01' AND '2026-11-07'"
+    ).fetchone()[0]
+    n_rollback = conn.execute(
+        "SELECT COUNT(DISTINCT task_id) FROM generation_tasks "
+        "WHERE model='seedance-2.5' AND resolution='1080p' AND task_type='image_to_video' "
+        "AND created_date = '2026-11-21'"
+    ).fetchone()[0]
+    assert n_rollback < n_base * 2.0
+

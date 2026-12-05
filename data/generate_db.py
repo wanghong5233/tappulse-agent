@@ -30,7 +30,27 @@ STYLE_TAGS = ("cinematic", "anime", "product", "portrait", "abstract", "illustra
 
 PLAN_WEIGHTS = {"free": 0.55, "basic": 0.25, "pro": 0.15, "ultimate": 0.05}
 PLAN_FAIL = {"free": 0.09, "basic": 0.05, "pro": 0.04, "ultimate": 0.03}
+MODEL_FAIL_FACTOR = {
+    "tapnow-upscale": 0.45,
+    "nano-banana-2.1": 0.62,
+    "flux-3": 0.72,
+    "wan-3.0": 0.95,
+    "minimax-h3": 1.05,
+    "seedance-2.5": 1.00,
+    "kling-o3": 1.12,
+}
 PLAN_QUEUE_BASE_MS = {"free": 12_000, "basic": 4_000, "pro": 1_500, "ultimate": 400}
+
+# Smooth 24-hour diurnal activity weights (UTC+8): overnight trough, daytime plateau, 20:00-23:59 peak.
+HOUR_PROBS = np.array(
+    [
+        0.012, 0.008, 0.006, 0.005, 0.005, 0.006, 0.010, 0.018,
+        0.030, 0.042, 0.048, 0.048, 0.032, 0.036, 0.048, 0.050,
+        0.050, 0.050, 0.054, 0.062, 0.098, 0.106, 0.100, 0.076,
+    ],
+    dtype=float,
+)
+HOUR_PROBS /= HOUR_PROBS.sum()
 
 PRICING = [
     # model, provider, media_type, resolution, billing_unit, tapies_rate
@@ -168,7 +188,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
             "seedance-2.5",
             "1080p",
             30.0,
-            "seedance-2.5 1080p 灰度开放给 30% 用户",
+            "seedance-2.5 1080p 新版推理后端灰度切流 30% 用户",
         ),
         (
             "chg_003",
@@ -177,7 +197,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
             "seedance-2.5",
             "1080p",
             0.0,
-            "seedance-2.5 1080p 灰度回滚",
+            "seedance-2.5 1080p 新版推理后端回滚",
         ),
     ]
     conn.executemany(
@@ -228,10 +248,11 @@ def _pick_model_task(rng: np.random.Generator) -> tuple[str, str, str, int | Non
     if kind == "upscale":
         resolution = str(rng.choice(["2k", "4k"], p=[0.6, 0.4]))
         return "tapnow-upscale", "upscale", resolution, None, 1, 0
-    model = str(rng.choice(VIDEO_MODELS, p=[0.35, 0.30, 0.20, 0.15]))
+    model = str(rng.choice(VIDEO_MODELS, p=[0.38, 0.30, 0.18, 0.14]))
     task_type = str(rng.choice(["image_to_video", "text_to_video"], p=[0.55, 0.45]))
     is_draft = int(rng.random() < 0.12)
-    resolution = "480p" if is_draft else str(rng.choice(VID_RES, p=[0.45, 0.35, 0.20]))
+    res_p = [0.30, 0.30, 0.40] if model == "seedance-2.5" else [0.44, 0.36, 0.20]
+    resolution = "480p" if is_draft else str(rng.choice(VID_RES, p=res_p))
     duration_s = int(rng.choice([5, 8, 10], p=[0.5, 0.35, 0.15]))
     return model, task_type, resolution, duration_s, 1, is_draft
 
@@ -263,7 +284,7 @@ def _outcome(
     user_hash: int,
 ) -> tuple[str, str | None, int, int]:
     """Return status, error_code, retry_count, run_ms_multiplier_x10 (10=1.0x)."""
-    base_fail = PLAN_FAIL[plan]
+    base_fail = PLAN_FAIL[plan] * MODEL_FAIL_FACTOR[model]
     # free users get more SAFETY.INPUT / ASSET.INVALID
     cancel_p = 0.03
     # G1: longer free-tier queues push cancellations up slightly
@@ -271,32 +292,22 @@ def _outcome(
         cancel_p += 0.004 * week_index_nov(day)
 
     # --- planted pattern overrides ---
-    # E1: seedance-2.5 × 1080p × image_to_video TIMEOUT spike 11-18..11-20 (gray 30%)
-    e1_window = date(2026, 11, 18) <= day <= date(2026, 11, 20)
-    e1_eligible = (
-        model == "seedance-2.5"
-        and resolution == "1080p"
-        and task_type == "image_to_video"
-        and e1_window
-        and (user_hash % 100) < 30
-    )
-    if e1_eligible:
-        if rng.random() < 0.30:
-            return "failed", "TIMEOUT", int(rng.integers(1, 4)), 18
-        # survivors also slower
-        run_mult = 18
-    else:
-        run_mult = 10
+    # E1: seedance-2.5 × 1080p × image_to_video new backend gray rollout (30% users)
+    # 11-17 rollout warm-up (mild), 11-18..11-20 saturation spike (~30% slice timeout, ~1.8x run P90), 11-21 rollback
+    e1_slice = model == "seedance-2.5" and resolution == "1080p" and task_type == "image_to_video"
+    e1_spike = date(2026, 11, 18) <= day <= date(2026, 11, 20)
+    in_gray = (user_hash % 100) < 30
+    run_mult = 19 if (e1_slice and e1_spike) else 10
 
-    # E1 baseline TIMEOUT ~4% on that slice outside spike (and gray rollout day 11-17 mild)
-    if (
-        model == "seedance-2.5"
-        and resolution == "1080p"
-        and task_type == "image_to_video"
-        and not e1_eligible
-    ):
+    if e1_slice and e1_spike and in_gray:
+        if rng.random() < 0.90:
+            return "failed", "TIMEOUT", int(rng.integers(1, 4)), run_mult
+    elif e1_slice and day == date(2026, 11, 17) and in_gray:
+        if rng.random() < 0.12:
+            return "failed", "TIMEOUT", int(rng.integers(1, 3)), 13
+    elif e1_slice:
         if rng.random() < 0.04:
-            return "failed", "TIMEOUT", int(rng.integers(0, 3)), 10
+            return "failed", "TIMEOUT", int(rng.integers(0, 3)), run_mult
 
     # E3: kling-o3 × text_to_video THIRD_PARTY.UNAVAILABLE surge 11-25..11-27
     if model == "kling-o3" and task_type == "text_to_video" and date(2026, 11, 25) <= day <= date(2026, 11, 27):
@@ -305,7 +316,7 @@ def _outcome(
 
     # N1: nano-banana SAFETY.OUTPUT mild rise 11-18..11-20
     if model == "nano-banana-2.1" and date(2026, 11, 18) <= day <= date(2026, 11, 20):
-        if rng.random() < 0.012:
+        if rng.random() < 0.008:
             return "failed", "SAFETY.OUTPUT", 0, 10
 
     # cancel
@@ -342,11 +353,7 @@ def _timestamps(
     duration_s: int | None,
     resolution: str,
 ) -> tuple[str, str | None, str | None]:
-    # peak evening hours
-    if rng.random() < 0.35:
-        hour = int(rng.integers(20, 23))
-    else:
-        hour = int(rng.choice([9, 10, 11, 14, 15, 16, 17, 18, 19, 22], p=None))
+    hour = int(rng.choice(24, p=HOUR_PROBS))
     minute = int(rng.integers(0, 60))
     second = int(rng.integers(0, 60))
     created = datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=TZ)
@@ -358,8 +365,8 @@ def _timestamps(
     queue_ms = max(0, int(rng.lognormal(np.log(max(queue_base, 1)), 0.45)))
 
     if status == "canceled" and rng.random() < 0.4:
-        # canceled while queued
-        return created.isoformat(), None, (created + timedelta(milliseconds=queue_ms // 2)).isoformat()
+        # canceled while queued: never started or completed
+        return created.isoformat(), None, None
 
     started = created + timedelta(milliseconds=queue_ms)
     # run time
@@ -403,13 +410,13 @@ def generate_tasks(
     rng: np.random.Generator,
     users: list[tuple],
 ) -> list[tuple]:
-    # heavy-tail activity: top 10% get half the weight
+    # heavy-tail activity: top 10% contribute ~half of all tasks
     n = len(users)
     ranks = np.arange(n)
     rng.shuffle(ranks)
     weights = np.ones(n, dtype=float)
     top = max(1, n // 10)
-    weights[ranks[:top]] = 5.0
+    weights[ranks[:top]] = 9.0
     weights /= weights.sum()
 
     user_ids = [u[0] for u in users]
@@ -446,28 +453,6 @@ def generate_tasks(
                 continue
             plan = user_plan[uid]
             model, task_type, resolution, duration_s, num_outputs, is_draft = _pick_model_task(rng)
-
-            # Boost seedance 1080p i2v presence during E1 window so spike is detectable
-            if date(2026, 11, 17) <= day <= date(2026, 11, 21) and rng.random() < 0.08:
-                model, task_type, resolution, duration_s = "seedance-2.5", "image_to_video", "1080p", 8
-                is_draft = 0
-                num_outputs = 1
-
-            # E1 gray rollout: the new 1080p backend is only open to ~30% of users
-            if (
-                date(2026, 11, 17) <= day <= date(2026, 11, 20)
-                and model == "seedance-2.5"
-                and task_type == "image_to_video"
-                and resolution == "1080p"
-                and user_hash[uid] % 100 >= 30
-            ):
-                resolution = "720p"
-
-            # Boost kling text2video during E3
-            if date(2026, 11, 25) <= day <= date(2026, 11, 27) and rng.random() < 0.10:
-                model, task_type, resolution, duration_s = "kling-o3", "text_to_video", "720p", 8
-                is_draft = 0
-                num_outputs = 1
 
             status, error_code, retry_count, run_mult = _outcome(
                 rng,
@@ -571,21 +556,15 @@ def generate_tasks(
             )
         )
 
-    # D1: duplicate ~0.8% of task_ids concentrated on 11-19
-    nov19 = [i for i, t in enumerate(tasks) if t[2] == "2026-11-19"]
-    n_dup = max(1, int(len(nov19) * 0.008 * len(tasks) / max(len(nov19), 1)))
-    # simpler: duplicate 0.8% of all tasks but place copies with created_date 11-19
+    # D1: duplicate ~0.8% of task_ids via same-day log redelivery, concentrated (~88%) on 11-19
     n_dup = max(1, int(len(tasks) * 0.008))
-    dup_src = rng.choice(len(tasks), size=min(n_dup, len(tasks)), replace=False)
-    extras: list[tuple] = []
-    for j, idx in enumerate(dup_src):
-        src = list(tasks[int(idx)])
-        # keep same task_id (duplicate key for D1)
-        # force created_date to 11-19 for concentration
-        src[2] = "2026-11-19"
-        created = datetime(2026, 11, 19, 12, j % 60, j % 60, tzinfo=TZ)
-        src[3] = created.isoformat()
-        extras.append(tuple(src))
+    nov19_idx = [i for i, t in enumerate(tasks) if t[2] == "2026-11-19"]
+    other_idx = [i for i, t in enumerate(tasks) if t[2] != "2026-11-19"]
+    n_nov19_dup = min(int(n_dup * 0.88), len(nov19_idx))
+    n_other_dup = min(n_dup - n_nov19_dup, len(other_idx))
+    chosen_nov19 = rng.choice(nov19_idx, size=n_nov19_dup, replace=False)
+    chosen_other = rng.choice(other_idx, size=n_other_dup, replace=False)
+    extras = [tasks[int(idx)] for idx in np.concatenate([chosen_nov19, chosen_other])]
     tasks.extend(extras)
 
     return tasks
@@ -675,8 +654,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=DATA_SEED)
     parser.add_argument("--out", type=Path, default=ROOT / "data" / "tappulse.db")
+    parser.add_argument("--plot", action="store_true", help="Also render overview charts to data/figures/")
     args = parser.parse_args()
     generate(args.out, args.seed)
+    if args.plot:
+        from plot_overview import render_all
+
+        for fig_path in render_all(args.out):
+            print(f"Wrote {fig_path}")
 
 
 if __name__ == "__main__":
