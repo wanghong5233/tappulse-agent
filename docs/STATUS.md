@@ -13,11 +13,17 @@
 
 ## 当前阶段
 
-**M3 重做中 · 模型改为低价档后须重跑基线**（Agent `qwen3.7-flash`、主 Judge `deepseek-v4.1-flash`、复评 Judge `kimi-k2.5`；此前用 `qwen3.8-flash` / `deepseek-v4-pro-0813` / `kimi-k3` 跑过一遍 `baseline_v1`，成本偏高，仅作历史）。
+**S0–S9 基线采集与可靠性校准已完成 · 待人工盲标/复核后进入 M4–M5（分层分析、Case Study 与单点迭代复评）**
 
-- **阻塞**：百炼账号当前对所有模型（含千问）返回 `Arrearage`（欠费拒绝），须先在控制台确认余额与按量计费状态；恢复后先实测三个新模型的合约，再重跑基线与重评。`traces/baseline_v1/` 里的现有产物与 `calibration.json` 来自旧模型，不可引用，也尚未提交。
-- **待人工**：① 通读 `data/eval_cases.yaml` 的 30 条用例措辞；② 新基线出来后，对 `data/annotations/human_labels.csv` 抽出的 10 条做盲标（旧模型的盲标会话文件作废）。
-- **下一步**：账号恢复 → 实测三个新模型 → 用新模型重跑 `baseline_v1`（先删旧产物）→ 主 Judge 打分、复评抽样 → `calibrate --perturb` → 提交基线产物 → 分层分析与 Case Study → 落地 1 条改动并用 dev 复评，holdout 在改动确定前由 `analyze` 封存。
+- **三路轻量模型（均已实测通过 `pytest -m live`）**：Agent 底座 `qwen3.7-flash`（工具调用、`parallel_tool_calls=False`、`tool_choice="none"`、`seed`、思考开关全部通过）｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
+- **S9 `baseline_v1` 实跑结果（全流程耗时约 11.7 分钟，标价总成本约 3.24 元，0 条崩溃、0 条 `judge_error`）**：
+  - 采集：30 条用例 × 3 次 = 90/90 会话完成；主 Judge 90 条全量打分完成；复评 Judge 按 `--trial 1` 覆盖全部 30 条独立用例完成；`holdout`（10 条用例 / 30 次会话）保持封存。
+  - Dev 集（20 条用例 / 60 次会话）基线表现：试验通过率 `20.0%`（12/60，Wilson 95% `[11.8%, 31.8%]`）；22/60 次会话加权分 `S_w >= 70` 但被一票否决门禁拦截；方差解释力最大切面为 `tool_bucket`（`η² = 0.406`，呈现明显倒 U 型：`0-1` 次调用均值 37.0、`2-3` 次均值 71.3、`7+` 次均值 40.7）。
+  - 评估器自检（`calibration.json`）：规则与 Judge A 一致率 `75.6%`（`κ = 0.511`）；跨家族复评（`n=30` 独立用例）`behavior` `κ = 0.956`、`fatal_hallucination` `κ = 0.658`、`reaction` `κ = 0.561`；扰动检出率 `fake_number = 1.00`（10/10）、`wrong_slice = 1.00`（3/3），`drop_definition = 0.30`（3/10，诚实标为不可靠局限）、`causal_rewrite` 合格池 `n = 0`。
+- **待人工复核点**：
+  1. 过目 `data/eval_cases.yaml`（30 条评测问法）与 S9 基线切面数据；
+  2. （可选或立即完成）对抽出的 10 条优先分歧/分层样本填写 `data/annotations/human_labels.csv`（脱敏盲评长卷已导出至 `temp/blind_cases/*.md`），随后一键重跑 `calibrate` 补齐人机 `κ`。
+- **下一步**：确认基线复核结论 → 制定并执行 M4–M6（撰写任务一/任务二交付文档与 Case Study、针对基线头号问题落地 1 项改进做同口径复评、解封 `holdout` 验证泛化、审计打包）。
 
 ## 后续主干路线
 
