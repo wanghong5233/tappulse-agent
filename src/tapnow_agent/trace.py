@@ -58,11 +58,17 @@ def scan_for_secrets(serialized: str) -> None:
 def _git(*args: str) -> str | None:
     try:
         out = subprocess.run(
-            ["git", *args], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True, timeout=10
+            ["git", "-c", "core.quotepath=false", *args],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=10,
         )
     except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
-    return out.stdout.strip()
+    return (out.stdout or "").strip()
 
 
 def code_version() -> tuple[str, bool | None]:

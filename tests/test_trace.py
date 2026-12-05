@@ -134,3 +134,23 @@ def test_manifest_contains_prompt_schemas_and_config(registry: Registry, tmp_pat
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["system_prompt"] == "系统提示全文"
     assert len(data["tool_schemas"]) == 6 and data["run_config"] == {"model": "m"}
+
+
+def test_code_version_handles_utf8_git_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tapnow_agent import trace as trace_mod
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object):
+        calls.append(tuple(cmd))
+        assert kwargs.get("encoding") == "utf-8"
+
+        class Out:
+            stdout = " M deliverables/任务一/ai_workflow_log.md\n"
+
+        return Out()
+
+    monkeypatch.setattr(trace_mod.subprocess, "run", fake_run)
+    commit, dirty = trace_mod.code_version()
+    assert commit and dirty is True
+
