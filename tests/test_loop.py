@@ -375,3 +375,23 @@ def test_exception_in_a_turn_writes_a_crashed_session(registry: Registry, tmp_pa
         s for s in record["spans"] if s["attributes"].get("error.type") == "RuntimeError"
     ]
     assert chat_errors
+
+def test_unbacked_citation_guard_intercepts_phantom_step_and_recovers(
+    registry: Registry,
+) -> None:
+    llm = FakeLLM(
+        [
+            reply("失败率为 8.3% [S1]，共 10000 单 [S2]。"),
+            reply(calls=[call("run_sql", SELECT_ONE, "c1")]),
+            reply("真实查询结果见 [S1]。"),
+        ]
+    )
+    agent = make_agent(llm, registry)
+    result = agent.run_turn("昨天的失败率是多少？")
+    assert result.stop_reason == "final_answer"
+    assert "真实查询结果见 [S1]" in result.final_output
+    guards = spans(agent, "guardrail")
+    assert len(guards) == 1
+    assert guards[0].attributes["tapnow.guardrail.name"] == "unbacked_citation"
+    assert "S1" in guards[0].attributes["tapnow.guardrail.reason"]
+

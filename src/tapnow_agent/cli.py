@@ -33,6 +33,14 @@ def _print_step_live(step: Step, duration_ms: int) -> None:
     )
 
 
+def _print_guardrail_live(name: str, reason: str) -> None:
+    print(
+        f"  [guardrail] {name} ({reason}) -> 拦截无依据捷径，重新调用真实只读工具",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _answer(agent: Agent, text: str) -> TurnResult:
     result = agent.run_turn(text)
     print(f"\n{result.final_output}\n", flush=True)
@@ -49,6 +57,7 @@ def _new_agent(llm: OpenAIChat, registry: Registry, prompt: str, trace_dir: Path
         prompt_version=DEFAULT_PROMPT_VERSION,
         trace_path=trace_dir / "sessions.jsonl",
         on_step=_print_step_live,
+        on_guardrail=_print_guardrail_live,
     )
 
 

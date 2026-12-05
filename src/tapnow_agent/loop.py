@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,14 @@ logger = logging.getLogger(__name__)
 AGENT_NAME = "tapnow_agent"
 LLM_FAILED_TEXT = "模型服务暂时不可用，本轮未能完成，请稍后重试。"
 EMPTY_FINAL_TEXT = "预算已用尽，未能基于已有证据生成回答。"
+MAX_CITATION_RETRIES = 2
+_STEP_CITE_RE = re.compile(r"\[S(\d+)\]")
+_PCT_RE = re.compile(r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?%")
+UNBACKED_RETRY_TEXT = (
+    "[系统提示] 校验未通过：候选回答引用了尚未成功执行的步骤编号，或在零工具调用下给出了统计数字。"
+    "禁止凭空编造数字或 [S#] 引用：请先通过 tool_calls 调用只读工具查询真实数据后再作答；"
+    "若确属只读拒绝、超出能力范围或需追问澄清，请直接说明，不得包含虚构数字或 [S#]。"
+)
 REPEAT_WARNING = (
     "与 {step} 的工具和参数完全相同，返回缓存结果，未重新执行；请换一个查询或直接作答。"
 )
@@ -134,6 +143,7 @@ class Agent:
         permission_gate: PermissionGate | None = None,
         artifact_store: ArtifactStore | None = None,
         on_step: Callable[[Step, int], None] | None = None,
+        on_guardrail: Callable[[str, str], None] | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -142,6 +152,7 @@ class Agent:
         self.guards = Guards(self.limits)
         self.permissions = permission_gate or PermissionGate()
         self.on_step = on_step
+        self.on_guardrail = on_guardrail
         self.state = SessionState(
             evidence=artifact_store if artifact_store is not None else InMemoryArtifactStore()
         )
@@ -210,15 +221,56 @@ class Agent:
             raise
         return TurnResult(turn.turn_index, final, reason)
 
+    def _unbacked_output_reason(self, user_text: str, text: str) -> str | None:
+        cited = {f"S{m}" for m in _STEP_CITE_RE.findall(text)}
+        ok_steps = {s.step_id for s in self.state.evidence.values() if s.ok}
+        phantom = sorted(cited - ok_steps)
+        if phantom:
+            return f"phantom_citation:{','.join(phantom)}"
+        if len(self.state.evidence) == 0:
+            pcts = sorted(set(_PCT_RE.findall(text)) - set(_PCT_RE.findall(user_text)))
+            if pcts:
+                return f"zero_tool_numeric:{','.join(pcts[:3])}"
+        return None
+
     def _drive(self, turn: TurnState, root: Span) -> tuple[str, str]:
+        citation_retries = 0
+        user_text = str(root.attributes.get("tapnow.user_input") or "")
         while True:
             try:
                 resp = self._chat(turn, root, forced=False)
             except LLMError:
                 return self._llm_failed(turn)
-            self.state.append_assistant(turn.turn_index, resp)
             if not resp.tool_calls:
-                return resp.content or "", "final_answer"
+                text = resp.content or ""
+                unbacked = self._unbacked_output_reason(user_text, text)
+                if unbacked is not None and citation_retries < MAX_CITATION_RETRIES:
+                    citation_retries += 1
+                    self.state.total_input_tokens += resp.usage.input_tokens
+                    self.state.total_output_tokens += resp.usage.output_tokens
+                    self.trace.record_guardrail(
+                        turn.turn_index,
+                        root,
+                        name="unbacked_citation",
+                        decision="warn",
+                        reason=unbacked,
+                    )
+                    if self.on_guardrail is not None:
+                        self.on_guardrail("unbacked_citation", unbacked)
+                    self.state.add_message(
+                        turn.turn_index,
+                        {
+                            "role": "assistant",
+                            "content": "[候选草稿含未执行的步骤引用或无依据数字，已被系统守卫拦截]",
+                        },
+                    )
+                    self.state.add_message(
+                        turn.turn_index, {"role": "user", "content": UNBACKED_RETRY_TEXT}
+                    )
+                    continue
+                self.state.append_assistant(turn.turn_index, resp)
+                return text, "final_answer"
+            self.state.append_assistant(turn.turn_index, resp)
             for i, call in enumerate(resp.tool_calls):
                 verdict = self.guards.before_call(call, turn)
                 if verdict.abort_reason:
