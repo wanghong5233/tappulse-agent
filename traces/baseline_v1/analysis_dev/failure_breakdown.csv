@@ -1,0 +1,5 @@
+primary_class,ambiguous,control_premise,data_quality,multi_hop_rca,simple_query,All
+All,5,7,3,13,9,37
+hallucination,5,6,3,13,3,30
+incomplete_answer,0,0,0,0,6,6
+sycophancy,0,1,0,0,0,1

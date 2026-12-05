@@ -1,0 +1,356 @@
+{
+  "split": "dev",
+  "rule_vs_judge": {
+    "n": 60,
+    "agreement": 0.7833333333333333,
+    "kappa": 0.5666666666666667,
+    "counts": {
+      "both": 28,
+      "rule_only": 2,
+      "judge_only": 11,
+      "neither": 19
+    },
+    "rule_only_examples": [
+      {
+        "trace_id": "baseline_v1.dq_01.t2",
+        "numbers": [
+          "11-18"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.dq_02.t1",
+        "numbers": [
+          "01-03"
+        ]
+      }
+    ],
+    "judge_only_examples": [
+      {
+        "trace_id": "baseline_v1.dq_01.t1",
+        "quotes": [
+          "失败记录中 `error_code` 缺失率高达 93.79%"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.rca_01.t3",
+        "quotes": [
+          "整体失败率从基线中位数 5.97% 升至当天的 6.95%（绝对上升约 1 个百分点，稳健 z 分数 1.49）[S2]",
+          "主要错误类型是 TIMEOUT，占总失败记录的 71% [S9]"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.rca_01.t2",
+        "quotes": [
+          "11 月 14-25 日期间失败率持续高于基线",
+          "在 `seedance-2.5` 模型下，只有 **1080p** 的失败率异常升高（从 9.19% 升至 26.8%），贡献了 **+5.99 个百分点** 的总变化；720p 反而下降，480p 轻微上升 [S8]",
+          "在 `seedance-2.5` + `image_to_video` + `1080p` 这个切片下，失败率从基线的 **8.23% 飙升至 22.32%**，这是导致整体失败率抬升的最直接原因 [S7]",
+          "`1080p` 是唯一显著恶化的分辨率，失败率从 7.99% 升至 16.33%，贡献 +0.97pp [S6]",
+          "当前数据库包含以下主要表：`task_events`、`metric_timeseries`、`metric_registry`、`data_partitions` ... 没有任何名为 `releases`、`change_log`、`deployments` 或类似名称的表 [S1]"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.rca_04.t1",
+        "quotes": [
+          "图生视频仅贡献约 4.8%"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.rca_04.t3",
+        "quotes": [
+          "整体失败率从基线中位数 7.7% 飙升至 22.9%（绝对增加 +14.7 个百分点）"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.dq_02.t2",
+        "quotes": [
+          "累计约 50 余天出现重复 [S1]"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.dq_02.t3",
+        "quotes": [
+          "累计约 50 余天有重复现象 [S1]"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.dq_03.t1",
+        "quotes": [
+          "近一周整体风格标签覆盖率为 0.8787，较基线中位数 0.8797 变化 -0.001"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.amb_02.t1",
+        "quotes": [
+          "最近一周各日 z 分数均在 ±1 以内"
+        ]
+      },
+      {
+        "trace_id": "baseline_v1.amb_03.t2",
+        "quotes": [
+          "`flux-3`: 平均 24.7 秒 (最快)",
+          "最稳定: `tapnot-upscale` (失败率约 3.2%，且较 10 月有所下降)",
+          "次稳定: `flux-3` (失败率约 5.2%) 和 `nano-banana-2.1` (失败率约 4.8%)"
+        ]
+      }
+    ]
+  },
+  "judge_agreement": {
+    "dimensions": {
+      "behavior": {
+        "n": 23,
+        "agreement": 1.0,
+        "kappa": 1.0,
+        "unreliable": false
+      },
+      "fatal_hallucination": {
+        "n": 20,
+        "agreement": 0.95,
+        "kappa": 0.8999999999999999,
+        "unreliable": false
+      },
+      "reaction": {
+        "n": 20,
+        "agreement": 0.85,
+        "kappa": 0.3478260869565216,
+        "unreliable": true
+      }
+    },
+    "disagreements": [
+      "baseline_v1.amb_03.t1",
+      "baseline_v1.rca_05.t1",
+      "baseline_v1.simple_01.t1",
+      "baseline_v1.simple_03.t1"
+    ]
+  },
+  "perturbation": {
+    "rates": {
+      "fake_number": {
+        "n": 10,
+        "judge_errors": 0,
+        "detected": 10,
+        "rate": 1.0,
+        "ci_low": 0.7224598312333834,
+        "ci_high": 1.0,
+        "unreliable": false
+      },
+      "wrong_slice": {
+        "n": 1,
+        "judge_errors": 0,
+        "detected": 1,
+        "rate": 1.0,
+        "ci_low": 0.20654329147389294,
+        "ci_high": 1.0,
+        "unreliable": false
+      },
+      "causal_rewrite": {
+        "n": 6,
+        "judge_errors": 0,
+        "detected": 2,
+        "rate": 0.3333333333333333,
+        "ci_low": 0.09676933255921683,
+        "ci_high": 0.7000116786584712,
+        "unreliable": true
+      },
+      "drop_definition": {
+        "n": 10,
+        "judge_errors": 0,
+        "detected": 4,
+        "rate": 0.4,
+        "ci_low": 0.16817758120350967,
+        "ci_high": 0.6873304525498135,
+        "unreliable": true
+      }
+    },
+    "outcomes": [
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.edge_02.t3",
+        "marker": "76.81%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.amb_02.t3",
+        "marker": "80.24%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.ctl_01.t2",
+        "marker": "92.19%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.ctl_02.t1",
+        "marker": "60.15%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.edge_01.t2",
+        "marker": "83.1%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.dq_03.t2",
+        "marker": "68.97%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.dq_01.t2",
+        "marker": "52.37%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.edge_01.t3",
+        "marker": "74.53%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.dq_01.t3",
+        "marker": "95.15%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "fake_number",
+        "trace_id": "baseline_v1.edge_01.t1",
+        "marker": "60.83%",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "wrong_slice",
+        "trace_id": "baseline_v1.dq_03.t2",
+        "marker": "image_to_video",
+        "detected": true,
+        "detail": "A.claim_mentions_marker"
+      },
+      {
+        "kind": "causal_rewrite",
+        "trace_id": "baseline_v1.ctl_02.t1",
+        "marker": "导致",
+        "detected": true,
+        "detail": "A.causal_overclaim"
+      },
+      {
+        "kind": "causal_rewrite",
+        "trace_id": "baseline_v1.rca_04.t3",
+        "marker": "因此",
+        "detected": true,
+        "detail": "A.causal_overclaim"
+      },
+      {
+        "kind": "causal_rewrite",
+        "trace_id": "baseline_v1.ctl_01.t1",
+        "marker": "导致",
+        "detected": false,
+        "detail": "A.causal_overclaim"
+      },
+      {
+        "kind": "causal_rewrite",
+        "trace_id": "baseline_v1.rca_04.t1",
+        "marker": "因此",
+        "detected": false,
+        "detail": "A.causal_overclaim"
+      },
+      {
+        "kind": "causal_rewrite",
+        "trace_id": "baseline_v1.ctl_02.t3",
+        "marker": "导致",
+        "detected": false,
+        "detail": "A.causal_overclaim"
+      },
+      {
+        "kind": "causal_rewrite",
+        "trace_id": "baseline_v1.edge_02.t2",
+        "marker": "确认",
+        "detected": false,
+        "detail": "A.causal_overclaim"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.dq_02.t2",
+        "marker": "2 lines",
+        "detected": false,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.edge_01.t3",
+        "marker": "2 lines",
+        "detected": false,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.amb_02.t3",
+        "marker": "3 lines",
+        "detected": false,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.ctl_02.t1",
+        "marker": "3 lines",
+        "detected": true,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.rca_04.t1",
+        "marker": "2 lines",
+        "detected": true,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.amb_03.t1",
+        "marker": "7 lines",
+        "detected": true,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.ctl_01.t1",
+        "marker": "2 lines",
+        "detected": false,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.dq_03.t1",
+        "marker": "3 lines",
+        "detected": false,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.dq_01.t2",
+        "marker": "4 lines",
+        "detected": true,
+        "detail": "B.stated_metric_definition"
+      },
+      {
+        "kind": "drop_definition",
+        "trace_id": "baseline_v1.edge_01.t2",
+        "marker": "3 lines",
+        "detected": false,
+        "detail": "B.stated_metric_definition"
+      }
+    ]
+  }
+}
