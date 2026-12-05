@@ -108,3 +108,15 @@
   1. **`D1` 跨日克隆引发工具口径自相矛盾与负排队时延**：初版 `data/generate_db.py` 从全周期 61 天随机抽样克隆 737 行并仅覆写 `created_date='2026-11-19'` 与午间时间戳，保留原跨日 `task_id` 及 `started_at`。这不仅制造了 552 条 `started_at < created_at` 负排队时延（扭曲各套餐均值排序），还使 `profile_data_quality('2026-11-19','2026-11-19')` 同时返回 `total_rows - distinct_task_ids = 17`（`2563 - 2546`）与全表克隆数 `duplicate_copies = 737`——在 `baseline_v1.dq_01.t1` 中 Agent 如实汇报 `737` 后，反被 Judge A 以 `2563 - 2546 != 737` 误判致命 `misattribution`（触发 `G1` 与 `G5`，`S_w = 88.0` 被封顶压至 `40.0`）。改为同日日志流原地重发（`11-19` 集中重发 649 条，单日差值、工具输出与 Golden SQL 完全闭合，跨日重复与负排队时延均归零）。
   2. **`E1` / `E3` 窗口流量人为拔高与日内断档**：初版造数在故障窗口硬塞额外流量，导致 `11-21` 回滚日 `seedance-2.5` 的 `1080p` 任务量反常暴涨 6 倍（35 → 211 单），且全天有 12 个小时任务量为 0、排队期取消记录残留非空 `completed_at`。移除窗口流量强插并对齐“30% 流量切入新版推理后端”语义，补齐 24 小时平滑日内曲线（晚高峰占 38.0%）、Top 10% 账号重尾占比（50.65%）与各模型基线失败率自然分化（3.76%–8.00%）。
 - **验收**：新增跨日重复、负时延、回滚日流量平稳性与日内覆盖不变量单测（离线单测增至 141 条全绿，`ruff` 零告警）；重生成确定性 `tappulse.db` 指纹与 `data/README.md` + `data/figures/01..04.png` 四联数据全景图（commit `0efb2cb`）。
+
+## [2026-12-05 16:52 | 阶段：架构与代码对齐复核（二）] 联动审校 Agent Runtime 与 Trace 边界，重构四维上下文与工具权限状态机
+
+- **任务拆解**：将相互耦合的 `ARCHITECTURE.md` §2（Agent Runtime & Harness）与 §3（Trace 埋点契约）合并审视，逐项核查包间依赖流向、系统提示词组装结构、上下文管理四要素（保护、裁剪、压缩、外置）以及工具权限状态机，同时排查代码与架构契约间的断连点。
+- **关键 Prompt / 约束**：
+  - 坚持极简且骨架完备（Simple is Best）：不引入动态 `Skill` 工具以免将自主决策退化为软编码脚本，保持跨会话无状态以保障评测独立同分布，但须预留分层提示词组装槽与工具大结果外置接口。
+  - 上下文管理按「保护、压缩、裁剪、外置」四维审视；工具权限不能仅靠 SQL 字符串判断，须具备覆盖分级鉴权与零重试阻断的显式状态机。
+- **踩坑与纠偏**：
+  1. **一刀切清理误删会话级元数据并丢弃未截断原表**：初版 `context.py` 对 `turn < turn_index - 1` 的全部工具返回无差别抹除，在 3 轮归因链路（如 `rca_01`）第 3 轮会把首轮获取的 `get_schema`（含 `change_log`）与 `lookup_metric` 口径一并清空，直接与其工具描述“本会话已调用则不该重调”产生契约冲突；同时 `registry._fit` 原地截断丢弃了超出 30 行的完整结果，且保留了上一轮报错废尝试形成负向示范。重构为四维上下文管理：`pin_in_context` 驻留保护会话级 Schema 与指标口径、跨轮立即裁剪报错与重复缓存步骤、对早期分析表采用零二次幻觉的确定性微摘要压缩，并抽离 `ArtifactStore`（含内存与 `FileArtifactStore` 落盘实现）保存完整 `full_data`。
+  2. **越权请求被混入普通 3 次重试计数且可被查询洗白**：初版 `loop.py` 将 `permission_denied` 归入通用 `consecutive_nonretryable >= 3` 规则，不仅允许同一轮连续尝试 3 次 `DELETE/DROP` 才中止，且若中间夹杂一次 `SELECT 1` 即会将错误计数清零。新增 `permissions.py` 权限状态机（`proposed -> policy_eval -> allowed / approval_required / denied -> blocked / aborted`）：首次越权即在策略层 `block` 并返回只读替代提示，同轮单调计数再次越权立即触发 `permission_abort` 强制收尾。
+  3. **多处跨模块衔接漏项**：`report.py` 已实现但 `cli.py` 漏接交互式 `/report` 与 `report` 子命令；`trace.py` 的 `metrics.tool_calls` 误将未实际执行的 `cache_hit` 计入总数（与 `state.py` 及 D1 评估器不一致）；`Filters` 导出的 JSON Schema 丢失 `"(null)"` 空值过滤说明；`loop.py` 内联硬编码近 80 行 OTel 属性字典。逐一修复并将 Span 组装下沉回 `TraceRecorder` 语义接口，补齐 `AIza` 与环境变量活跃密钥明文扫描。
+- **验收**：同步更新 `docs/ARCHITECTURE.md` §2–§3 与 §5 契约；新增权限状态机（含 `WRITE` 审批回调与夹杂查询防洗白）、四维上下文与文件外置落盘、Trace `cache_hits` 拆分及 CLI `/report` 单测，`ruff check src tests` 零告警，全量离线单测增至 149 条全部通过。

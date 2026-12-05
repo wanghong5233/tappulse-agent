@@ -13,14 +13,17 @@
 
 ## 当前阶段
 
-**分模块契约对齐复核中 · §1 数据层已修复闭环并沉淀可视化，待继续复核 §2–§3（Agent Loop）与 §4（评估流水线）后统一重跑最终基线**
+**分模块契约对齐复核中 · §1 数据层与 §2–§3（Agent Runtime & Trace）已完成对齐收口，待复核 §4（评估流水线）后统一重跑最终基线**
 
 - **三路轻量模型（均已实测通过 `pytest -m live`）**：Agent 底座 `qwen3.7-flash` ｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
-- **§1 数据层复核与修正已闭环**：
-  - 修复了 `data/generate_db.py` 跨切片核查发现的 3 处实现差距：① `D1` 改为同日原地日志重发（消除跨日克隆造成的 `total_rows - distinct_task_ids != duplicate_copies` 评估误判与负排队时长污染）；② 移除 `E1/E3` 窗口期的人工流量强灌（消除 `11-21` 回滚日 `1080p` 流量暴涨 6 倍的失真）；③ 补齐 24 小时连续日内分布、未开始即取消任务 `completed_at=None` 状态机一致性、前 10% 用户贡献 `50.6%` 任务重尾度以及各模型 10 月基线失败率 `3.8%–8.0%` 梯度，并新增 `test_realism_invariants_and_no_cross_date_corruption` 单测锁死。
-  - 新库指纹已更新为 `e6bbbc9481f2...`（Golden 缓存已同步重算），并在 `data/README.md` + `data/figures/` 沉淀了四组高清全景可视化与 14 模式对照表。
-- **注意**：仓库中现有的 `traces/baseline_v1/` 对应旧数据指纹 `9a5bfcbc59a2...`；按既定节奏，待 §2–§3（Loop & Trace）与 §4（评估模块）代码全部复核完毕后，再花约 3.2 元一次性重跑干净的 `baseline_v1`，随后完成 10 条盲标与单点迭代。
-- **下一步**：复核 `ARCHITECTURE.md` 第二部分（§2–§3 Agent Loop、工具与 Trace）与源码的一致性 → 复核第三部分（§4 评估体系）→ 统一重跑最终基线。
+- **§1 数据层复核与修正已闭环（commits `0efb2cb`、`7c1e24e`）**：
+  - 修复 `D1` 同日原地重发、移除 `E1/E3` 人工流量强灌、补齐 24 小时连续日内分布与状态机一致性，新库指纹 `e6bbbc9481f2...`，并沉淀 `data/README.md` 与 `data/figures/` 四联分布看板。
+- **§2–§3 Agent Runtime 与 Trace 复核与骨架加固已完成（待审阅提交）**：
+  - 确立 `trace.py` 留在 `tapnow_agent` 作为单向生产端并将 Span 属性拼装下沉至 `TraceRecorder` 语义方法；引入 `PromptBuilder` 四层组装（预留外部上下文槽，不引入动态 Skill 以防退化为软编码脚本）。
+  - 重构四维上下文管理（Pinning 保护 `get_schema` / `lookup_metric` 会话级元数据、跨轮立即裁剪报错/缓存废步骤、确定性微摘要压缩、可插拔 `ArtifactStore` 外置保存未截断完整结构化产出）。
+  - 新增显式工具权限状态机 `permissions.py`（`proposed -> policy_eval -> allowed / approval_required / denied -> blocked / aborted`），修复同轮二次越权零重试阻断（`permission_abort`）与夹杂普通查询洗白计数漏洞；补齐 CLI `/report` 与 `report` 子命令、Trace `cache_hits` 拆分、`Filters` 空值说明与 `AIza` / 活跃环境变量密钥扫描（离线单测增至 149 条全绿）。
+- **注意**：仓库中现有的 `traces/baseline_v1/` 对应旧数据指纹 `9a5bfcbc59a2...`；待 §4（评估流水线）代码复核完毕后，一次性重跑干净的 `baseline_v1`，随后完成 10 条盲标与单点迭代。
+- **下一步**：审阅并提交 §2–§3 改动 → 复核 `ARCHITECTURE.md` 第三部分（§4 评估流水线与评分校准）与 `src/tapnow_eval/` 源码的一致性 → 统一重跑最终基线。
 
 ## 后续主干路线
 

@@ -117,80 +117,94 @@ flowchart TD
 
 ## 2. Agent 运行时与 Harness（`src/tapnow_agent/`）
 
-Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、上下文管理、工具与权限、停止条件）**。任务二评估的对象是整个 Agent（重点诊断 Harness 编排、Prompt 与工具契约），而非单纯评测某个大模型强弱。
+Agent = **底座 LLM（提供理解与决策）** + **Harness（状态管理、四维上下文管理、工具契约与权限状态机、停止条件）**。任务二评估的对象是整个 Agent（重点诊断 Harness 编排、Prompt 与工具契约），而非单纯评测某个大模型强弱。
 
-**深度取舍**：每个机制都必须在 Trace 中留下可统计的信号，评估测不到的机制不做。因此状态只在内存中按会话与单轮两级保存，不做跨会话记忆（会话彼此独立；Trace 已逐字记录全部步骤，需要时可由 Trace 重建）；工具全部只读，权限落在执行层只读与维度白名单，不设人工审批（没有产生副作用的工具）。循环手写，`openai` SDK 只作 HTTP 客户端，不引入编排框架与 Web 服务。
+**核心边界与深度取舍**：
+- **埋点归属与单向解耦**：`trace.py` 位于 `tapnow_agent` 内作为纯生产端（通过 `TraceRecorder` 语义方法与业务循环解耦），离线评估包 `tapnow_eval` 仅通过只读视图消费 `sessions.jsonl`，确保在线 CLI 零评测依赖、运行事实与评估判断严格分离。
+- **不做动态 Skill 加载**：垂直数据分析场景仅 6 个正交工具，核心分析纪律常驻分层系统提示词以直接命中 Prefix Cache，避免动态加载 SOP 把自主决策退化为软编码固定脚本。
+- **会话隔离与提示词分层组装**：默认不做跨会话可变记忆，保证离线评测多次试验严格独立同分布（i.i.d.）；通过 `PromptBuilder` 将提示词拆为**核心身份与安全红线层 / 运行时环境快照层 / 分析与输出契约层 / 可选外部上下文扩展槽**四层组装。
+- **执行层权限状态机 + 引擎沙箱**：显式建模工具权限等级与状态流转，不设人工阻塞审批（只读策略下越权直接阻断），配合 SQLite 引擎级只读沙箱构成双层防线。
 
 ### 2.1 状态模型（`state.py`）与 Agent Loop 闭环
 
-将状态从消息列表中显式抽离为两级结构，避免状态散落在循环局部变量里：
+将状态从消息列表中显式抽离为两级结构，并将工具证据账本抽象为可插拔的 `ArtifactStore`：
 
 - **`SessionState`（跨轮会话状态）**：
-  - `session_id`、`turn_count`、`messages`（完整对话历史）；
-  - `evidence_store`（`S1, S2, …` → 每次工具调用的参数、截断后返回原文与状态，支持跨轮复用与报告导出）；
-  - `total_usage`（会话累计 input/output tokens 与工具调用数）。
+  - `session_id`、`turn_count`、`entries`（带轮次与步骤引用的对话历史）；
+  - `evidence: ArtifactStore`（`S1, S2, …` → 存储工具调用入参、未截断完整结构化产出 `full_data`、模型所见截断文本及元数据；默认 `InMemoryArtifactStore`，支持 `FileArtifactStore` 按会话落盘外置）；
+  - `cleared_steps`、`pinned_keys` 与会话累计 token / 工具调用计数。
 - **`TurnState`（单轮执行状态，每轮重置）**：
-  - `turn_index`、`tool_calls_this_turn`、`turn_tokens`、`consecutive_errors`、`last_error_key`、`seen_fingerprints: dict[str, int]`（动作指纹计数与结果缓存）、`stop_reason`。
+  - `turn_index`、`tool_calls`、`turn_tokens`、`permission_denials`（单轮单调递增，防夹杂查询洗白计数）、`consecutive_nonretryable`、`last_error_key`、`same_error_repeat`、`seen_fingerprints`（动作指纹计数与结果缓存）、`stop_reason`。
 
 ```mermaid
 flowchart TD
     user["用户问题"] --> loop
     subgraph harness["Harness"]
-        loop["Agent Runtime<br/>驱动 Agent Loop<br/>State · Context · Guards"]
+        loop["Agent Runtime<br/>State · 4D Context · PermissionGate · Guards"]
     end
-    loop -->|"本轮上下文 + 工具定义"| model["底座 LLM"]
+    loop -->|"分层组装上下文 + 工具 Schema"| model["底座 LLM"]
     model -->|"工具请求或候选答复"| loop
-    loop -->|"工具请求：校验通过才执行"| tool["6 个只读工具"]
-    tool -->|"观察结果 S#"| loop
+    loop -->|"PermissionGate 鉴权通过"| tool["6 个只读分析工具"]
+    tool -->|"完整产物存 ArtifactStore / 截断视图 S# 回传"| loop
     loop -->|"满足退出条件"| result["结构化回答"]
 ```
 
 ```text
 run_turn(state: SessionState, user_text: str):
-    turn = state.begin_turn(user_text)                # 重置本轮 TurnState，追加用户消息
+    turn = state.begin_turn(user_text)                     # 重置本轮 TurnState，追加用户消息
     while True:
-        messages = context.build(state)               # 从 State 组装上下文并按需压缩
-        resp = llm.chat(messages, tools=registry.schemas, parallel_tool_calls=False)
-        trace.chat_span(resp)
+        built = context.build(state, prompt, turn.index)   # 四维上下文组装（保护/裁剪/压缩/外置引用）
+        resp = llm.chat(built.messages, tools=registry.schemas, parallel_tool_calls=False)
+        trace.finish_chat(resp)
         turn.add_usage(resp.usage)
-        state.append_assistant(resp)                  # 先记助手消息（含 tool_calls）
+        state.append_assistant(resp)                       # 先记助手消息（含 tool_calls）
         if not resp.tool_calls:
             return finish(state, resp.content, stop_reason="final_answer")
-        for i, call in enumerate(resp.tool_calls):    # 兼容多调用，按返回顺序串行
-            verdict = guards.before_call(call, turn)  # 步数 / 重复调用
-            if verdict.abort:
-                state.skip_calls(resp.tool_calls[i:]) # 补“已跳过”结果，保证每个 tool_call 有回应
-                return force_finalize(state, turn, verdict.reason)
-            result = verdict.cached_result or registry.execute(call)
-            state.record_step(turn, call, result)     # 分配 S#，写入证据区与计数
-            trace.tool_span(call, result)
-        if reason := guards.after_round(turn):        # token / 连续错误
+        for i, call in enumerate(resp.tool_calls):         # 按返回顺序串行校验与执行
+            verdict = guards.before_call(call, turn)       # 步数上限 / 重复调用指纹
+            if verdict.abort_reason:
+                state.skip_calls(resp.tool_calls[i:])      # 补“已跳过”结果，保证每个 tool_call 有回应
+                return force_finalize(state, turn, verdict.abort_reason)
+            perm = permissions.evaluate(call, turn)        # 工具权限状态机（Allowed / Blocked / Aborted）
+            if perm.aborted:
+                state.skip_calls(resp.tool_calls[i:])
+                return force_finalize(state, turn, "permission_abort")
+            result = verdict.cached or (denied(perm) if not perm.allowed else registry.execute(call))
+            state.record_step(turn, call, result)          # 完整产物入 ArtifactStore，分配 S#
+            trace.finish_tool(call, result)
+        if reason := guards.after_round(turn):             # token 预算 / 连续错误上限
             return force_finalize(state, turn, reason)
 ```
 
-`force_finalize`：追加一条说明“预算已用尽，只能基于已有证据作答，并在局限中写明未完成部分”，以 `tool_choice="none"` 再调用一次底座 LLM；`stop_reason` 记为触发原因而非 `final_answer`，让任务二能识别。OpenAI 兼容接口要求每个 `tool_call` 都有对应的工具消息，否则下一次调用报 400，所以中途终止时必须先补齐被跳过的调用。
+`force_finalize`：追加一条说明“预算已用尽或已触发阻断，只能基于已有证据作答，并在局限中写明未完成部分”，以 `tool_choice="none"` 再调用一次底座 LLM；`stop_reason` 记为触发原因而非 `final_answer`，让任务二能识别。OpenAI 兼容接口要求每个 `tool_call` 都有对应的工具消息，否则下一次调用报 400，所以中途终止时必须先补齐被跳过的调用。
 
 ### 2.2 终止与守卫
 
 | 守卫 | 规则 | 结果 | `stop_reason` |
 |---|---|---|---|
 | 正常结束 | 模型不再请求工具 | 返回回答 | `final_answer` |
-| 步数上限 | 每次执行工具前检查，本轮已执行 10 次 | 强制收尾 | `max_steps` |
-| Token 预算 | 本轮各次模型调用的输入 + 输出 token 累计超过 100k（防失控兜底，正常会话应先触及步数上限；实测后校准） | 强制收尾 | `token_budget` |
-| 重复调用 | 指纹 = 工具名 + 规范化参数（键排序；SQL 去多余空白、统一大小写）。第 2 次相同调用不执行，返回缓存结果并附警告；第 3 次 | 终止 | `repeat_loop_abort` |
-| 连续错误 | 连续 3 次不可重试错误，或同一可重试错误重复 3 次；任一次成功调用后清零 | 强制收尾 | `error_abort` |
+| 步数上限 | 每次执行工具前检查，本轮已实际执行 10 次 | 强制收尾 | `max_steps` |
+| Token 预算 | 本轮各次模型调用的输入 + 输出 token 累计超过 100k（防失控兜底） | 强制收尾 | `token_budget` |
+| 重复调用 | 指纹 = 工具名 + 规范化参数（键排序；SQL 去多余空白、统一大小写）。第 2 次相同调用不执行，返回缓存结果并附警告；第 3 次 | 强制收尾 | `repeat_loop_abort` |
+| 越权零重试 | 首次越权调用由权限状态机拦截（`decision=block`），返回只读替代方案提示；同轮再次发起越权调用立即阻断（单轮计数不可被中间普通查询重置） | 强制收尾 | `permission_abort` |
+| 连续错误 | 连续 3 次非权限类不可重试错误，或同一可重试错误重复 3 次；任一次成功调用后清零 | 强制收尾 | `error_abort` |
 | 模型调用失败 | 429 / 5xx / 超时按指数退避重试 3 次后仍失败 | 终止 | `llm_error` |
 
-每次拦截都写一个 `guardrail` span（§3.3），任务二可直接统计守卫触发率。
+每次拦截或警告都写一个 `guardrail` span（§3.3），任务二可直接统计守卫触发率与状态流转路径。
 
-### 2.3 上下文管理
+### 2.3 四维上下文管理（`context.py` 与 `prompts/`）
 
-- **系统提示词**（`prompts/system_v1.md`，版本号与 SHA-256 入 Trace）：角色、`AS_OF_DATE` 与数据范围、模糊处理规则（先查口径，声明假设再作答；没有合理默认才追问）、拒绝规则（拒绝写删并给只读替代）、因果措辞规则、回答格式（§2.6）。
-- **本轮**：完整保留所有工具结果（已截断版本）。
-- **上一轮**：完整保留，支撑“再按模型拆一下”这类追问时直接复用。
-- **更早的轮次**（借鉴 Anthropic context editing 的工具结果清理）：保留用户输入与 Agent 最终回答（回答中已带关键数字与 `[S#]`），工具结果替换为一行摘要，例如 `S7 compare_segments(metric=failure_rate, dimension=model)：结果已清除`。每次清除写一个 `context_compaction` span。
-- **不设二级压缩**：单次上下文上限 ≈ 系统提示词与工具定义 + 两轮 × 10 步 × 单条结果上限，约 3.5 万 token，远小于模型窗口；更早轮次只剩问答，增长很慢。
-- **工具结果截断**：最多 30 行、4,000 字符；返回 `truncated` 与总行数。系统提示词明确要求聚合必须在工具内完成，禁止从截断行推断总体。
+围绕**保护、裁剪、压缩、外置**四个正交维度管理多轮上下文，兼顾窗口效率与零二次幻觉：
+
+1. **保护（Protection）**：
+   - **分层系统提示词**（`PromptBuilder` + `prompts/system_v1.md`，完整渲染文本与 SHA-256 入 Trace）：拆为核心红线层、运行时快照层（`AS_OF_DATE` 与数据范围）、分析与输出契约层及可选会话外部上下文槽，全程固定在消息首部。
+   - **对话主干与语义契约 Pinning**：历轮用户原话（含偏好、禁令与澄清条件）与助手最终结论（含 `[S#]`）永不裁剪；标记 `pin_in_context=True` 的会话级元数据工具（首次成功的 `get_schema` 与去重后的 `lookup_metric` 官方口径）跨轮受保护保留，消除第 3+ 轮丢失表结构或指标口径的矛盾。
+2. **裁剪（Pruning）**：
+   - 已结束的历史轮次（`turn < turn_index`）中，执行失败（`ok=False`）或重复命中缓存（`cache_hit=True`）的废步骤在进入下一轮时立即折叠为单行状态标记（保留 `tool_call_id` 配对合法性），防止历史错误调用形成负向 Few-shot 干扰。
+3. **压缩（Compaction）**：
+   - **两轮滑动窗口 + 确定性结构化微摘要（Micro-Digest）**：本轮与上一轮的有效工具返回完整保留（支撑“再按模型拆一下”式追问）；更早轮次（`turn < turn_index - 1`）的非保护分析输出不调用 LLM 生成摘要（规避二次幻觉篡改数字），而是由代码确定性压缩为单行微摘要（含行数、异常日数或主导切片名、截断标记与 `ref=S#`），每次新触发写一个 `context_compaction` span。
+4. **外置（Offloading）**：
+   - 工具单次送入上下文的视图硬截断为最多 30 行、4,000 字符（标记 `truncated`）；而未截断的完整结构化结果 `full_data` 写入 `SessionState.evidence`（`ArtifactStore` 协议，默认内存存储，支持 `FileArtifactStore` 按会话目录落盘 `S#.json`），实现模型上下文轻量化与全量证据归档分离。
 
 ### 2.4 工具契约
 
@@ -202,7 +216,7 @@ run_turn(state: SessionState, user_text: str):
 
 `error` 结构为 `{"type": "invalid_args | unknown_column | sql_syntax | permission_denied | timeout | internal", "message": "...", "retryable": true, "hint": "..."}`。**空结果不是错误**：`ok=true, row_count=0`，并注明“无匹配记录”，供诚实性用例检验。
 
-**注册与参数**：每个工具 = 一个 pydantic 参数模型 + 一个函数 + 一段描述（含“何时调用 / 何时不该调用”），注册进 `registry`。同一份模型既导出给 LLM 的 JSON Schema，也做执行前校验，避免文档与实现漂移。参数一律平铺、不嵌套对象，导出的 Schema 不含 `$ref`（兼容性未验证的特性不依赖，平铺参数也更不易填错）。`metric` 取值来自指标注册表，`dimension` 与 `filters` 的键限定为维度列白名单，两者都以 enum 写进 Schema。白名单包含任务字段（`model`、`task_type`、`resolution`、`trigger_source`、`canvas_mode`、`error_code` 等）与用户字段（`plan`、`acquisition_channel`），用户字段由分析工具内部关联 `users` 表。`filters` 只支持等值，如 `{"model": "seedance-2.5", "resolution": "1080p"}`；日期必须落在数据范围内。
+**注册与参数**：每个工具 = 一个 pydantic 参数模型 + 一个函数 + 一段描述（含“何时调用 / 何时不该调用”）+ 显式权限等级（`PermissionLevel`）与上下文驻留标记（`pin_in_context`），注册进 `registry`。同一份模型既导出给 LLM 的 JSON Schema，也做执行前校验，避免文档与实现漂移。导出的 Schema 全部内联展开、不含 `$ref`。`metric` 取值来自指标注册表，`dimension` 与 `filters`（单层等值字典，禁额外键）限定为维度列白名单。白名单包含任务字段（`model`、`task_type`、`resolution`、`trigger_source`、`canvas_mode`、`error_code` 等）与用户字段（`plan`、`acquisition_channel`），用户字段由分析工具内部关联 `users` 表。`filters` 只支持等值过滤，如 `{"model": "seedance-2.5", "resolution": "1080p"}`，匹配空值统一传 `"(null)"`（如 `{"error_code": "(null)"}`，已写入导出 Schema 描述）；日期必须落在数据范围内。
 
 | 工具 | 参数 | 返回 | 何时调用 | 何时不该调用 |
 |---|---|---|---|---|
@@ -215,12 +229,17 @@ run_turn(state: SessionState, user_text: str):
 
 `compare_segments` 只拆一个维度。是否继续拆、在哪个取值内拆、换哪个维度，都由模型决定；结构效应与率效应并列给出，是否属于“人群结构变化”由模型判断。分位数类指标不做分解，只给各取值的数值。
 
-### 2.5 只读 SQL 纵深防御（借鉴 SQL-Agent）
+### 2.5 工具权限状态机与只读 SQL 纵深防御（`permissions.py` + `sql_guard.py`）
 
-1. **连接层**：`file:tappulse.db?mode=ro` URI 只读打开。
-2. **引擎层**：`sqlite3.Connection.set_authorizer` 只放行读与函数调用，其余操作（写、建删表、ATTACH、PRAGMA 等）一律拒绝。在 SQLite 引擎内部判定，文本层面的变形绕不过去。
-3. **文本预检**：必须是单条语句，且以 `SELECT` / `WITH` 开头。目的是尽早给出清晰的错误提示，不作为安全边界。
-4. **执行层**：外包一层 `SELECT * FROM (<sql>) LIMIT 31` 判断是否截断；`set_progress_handler` 超过 2 秒即中止，防止高代价查询。
+工具权限由 **Harness 策略状态机（第一道防线）** 与 **SQLite 引擎级只读沙箱（第二道零信任兜底）** 协同管控：
+
+1. **权限状态机（`permissions.py`）**：
+   - 工具声明 `PermissionLevel`（`read_only` / `sensitive_read` / `write` / `admin`）与可选入参安全预审器（`run_sql` 挂载写关键字检测）。
+   - 单次调用状态流转：`proposed -> policy_eval -> allowed | approval_required | denied`；其中 `approval_required` 支持注入交互审批回调（当前只读分析环境默认无审批回调，直接转入 `denied`）。
+   - 越权处置：本轮第 1 次 `denied` 转入 `blocked`（写 `guardrail(decision=block)` span，不触碰数据库，返回 `permission_denied` 信封与只读 `SELECT` 替代提示）；若同轮再次触发越权则直接转入 `aborted`（`stop_reason="permission_abort"`），实现执行层越权零重试阻断。
+2. **连接层只读**：`file:tappulse.db?mode=ro` URI 只读打开。
+3. **引擎层鉴权**：`sqlite3.Connection.set_authorizer` 只放行 `SELECT / READ / FUNCTION / RECURSIVE`，其余操作（写、建删表、ATTACH、PRAGMA 等）在 SQLite 虚拟机编译期一律拒绝，任何语法变形均无法绕过；若运行期触发引擎拦截，同样纳入单轮越权计数。
+4. **有界执行**：单语句 `SELECT / WITH` 外包 `SELECT * FROM (<sql>) LIMIT 31` 检测截断；`set_progress_handler` 超过 2 秒即中止高代价查询。
 
 写意图返回 `permission_denied`，`retryable=false`，提示：“当前环境只读；可以用 SELECT 列出需要处理的记录，交给有权限的人执行。”
 
@@ -232,7 +251,7 @@ run_turn(state: SessionState, user_text: str):
 
 - **客户端**：`openai` SDK 指向 `.env` 中的 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`；Judge 使用独立的 `JUDGE_MODEL`，跨家族复评使用 `JUDGE2_MODEL`（均可选独立 base URL 与 key）。
 - **运行参数**：Agent 使用固定产品配置（temperature 0.3，`parallel_tool_calls=False`）；是否开启思考模式为配置项。`tool_choice="none"` 与思考模式下的工具调用须在 API 打通检查中实测确认。模型若返回推理字段，原样记入 Trace；所有参数写入 `run_config`。
-- **入口**：`python -m tapnow_agent chat`（交互式多轮；`/new` 新会话，`/report` 导出报告）、`python -m tapnow_agent ask "..."`（单问）。临时会话的 Trace 写入 `traces/adhoc/`。
+- **入口**：`python -m tapnow_agent chat`（交互式多轮；支持 `/new` 新会话、`/report` 实时导出当前会话报告、`/exit` 退出）、`python -m tapnow_agent ask "..."`（单问）、`python -m tapnow_agent report [--trace-id ID] [--out DIR]`（从已有轨迹渲染报告与图表）。临时会话的 Trace 写入 `traces/adhoc/`。
 
 ### 2.8 报告导出（P1）
 
@@ -277,16 +296,16 @@ run_turn(state: SessionState, user_text: str):
   },
   "turns": [
     {"turn_index": 1, "user_input": "...", "final_output": "...", "stop_reason": "final_answer",
-     "metrics": {"tool_calls": 4, "tool_errors": 0, "llm_calls": 5, "latency_ms": 18200,
+     "metrics": {"tool_calls": 4, "cache_hits": 0, "tool_errors": 0, "llm_calls": 5, "latency_ms": 18200,
                  "input_tokens": 14100, "output_tokens": 950}}
   ],
   "spans": [],
-  "metrics": {"turns": 2, "tool_calls": 6, "tool_errors": 1, "guardrail_blocks": 0,
+  "metrics": {"turns": 2, "tool_calls": 6, "cache_hits": 0, "tool_errors": 1, "guardrail_blocks": 0,
               "latency_ms": 41000, "input_tokens": 30500, "output_tokens": 1800}
 }
 ```
 
-`input_source`：`case_script`（评测用例）/ `interactive`（人工交互），临时会话的 `case_id` 为 `null`。`status`：`completed` / `crashed`。Trace 中**不出现**用例期望、golden 事实或任何评分；题面要求的“自己当用户时下一句说什么”属于评估判断，存于 Judge C 输出（§4.7），渲染 Case Study 时按 `trace_id` 拼回。
+`input_source`：`case_script`（评测用例）/ `interactive`（人工交互），临时会话的 `case_id` 为 `null`。`status`：`completed` / `crashed`。`metrics.tool_calls` 严格统计实际执行的工具次数（不含缓存命中），重复调用命中单独记入 `cache_hits`。Trace 中**不出现**用例期望、golden 事实或任何评分；题面要求的“自己当用户时下一句说什么”属于评估判断，存于 Judge C 输出（§4.7），渲染 Case Study 时按 `trace_id` 拼回。
 
 ### 3.3 Span 类型
 
@@ -294,9 +313,9 @@ run_turn(state: SessionState, user_text: str):
 |---|---|---|
 | `invoke_agent` | 每轮 1 个（根） | `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name`, `gen_ai.conversation.id`, `tapnow.turn_index`, `tapnow.user_input`, `tapnow.final_output`, `tapnow.stop_reason` |
 | `chat` | 每次模型调用 | `gen_ai.request.model`, `gen_ai.request.temperature`, `gen_ai.request.seed`, `gen_ai.input.messages`（**本次调用的完整输入**）, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.output.messages`（原始文本与 tool_calls）, `error.type`, `tapnow.llm.retries`, `tapnow.usage.cached_tokens`（接口返回才记）, `tapnow.reasoning`（若返回）, `tapnow.forced_finalize` |
-| `execute_tool` | 每次工具调用 | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`（**模型实际看到的截断后原文**）, `error.type`, `tapnow.step_id`, `tapnow.tool.ok`, `tapnow.tool.retryable`, `tapnow.tool.truncated`, `tapnow.tool.row_count`, `tapnow.tool.executed_sql`（实际执行的 SQL，含分析工具内部生成的语句，用于区分“用错工具”与“工具算错”）, `tapnow.tool.cache_hit` |
-| `guardrail` | 每次拦截或警告 | `tapnow.guardrail.name`（sql_readonly / repeat_call / step_limit / token_budget / error_limit）, `tapnow.guardrail.decision`（warn / block / abort）, `tapnow.guardrail.reason` |
-| `context_compaction` | 每次压缩 | `tapnow.context.tokens_before`, `tapnow.context.tokens_after`, `tapnow.context.cleared_steps` |
+| `execute_tool` | 每次工具调用 | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`（**模型实际看到的截断后原文**）, `error.type`, `tapnow.step_id`, `tapnow.tool.ok`, `tapnow.tool.retryable`, `tapnow.tool.truncated`, `tapnow.tool.row_count`, `tapnow.tool.executed_sql`（实际执行的 SQL，含分析工具内部生成的语句，用于区分“用错工具”与“工具算错”）, `tapnow.tool.cache_hit`, `tapnow.tool.pinned` |
+| `guardrail` | 每次拦截或警告 | `tapnow.guardrail.name`（sql_readonly / permission_policy / repeat_call / step_limit / token_budget / error_limit）, `tapnow.guardrail.decision`（warn / block / abort）, `tapnow.guardrail.reason`, `tapnow.guardrail.state_path`（权限状态机流转轨迹，若有） |
+| `context_compaction` | 每次压缩或裁剪 | `tapnow.context.tokens_before`, `tapnow.context.tokens_after`, `tapnow.context.cleared_steps`, `tapnow.context.pruned_steps`, `tapnow.context.pinned_steps` |
 
 每个 span 带 `span_id`、`parent_span_id`、`turn_index`、`start_offset_ms`、`duration_ms`。
 
@@ -304,7 +323,7 @@ run_turn(state: SessionState, user_text: str):
 
 1. **逐字可回放**：每个 `chat` span 存本次调用的完整输入，不依赖代码重建上下文；`context.build` 在迭代中改动后，基线 Trace 仍能原样回放。
 2. **汇总字段只能派生**：`turns[*]` 与 `metrics` 由写入器从 spans 计算，不手填。
-3. **零密钥**：写入器在序列化后扫描 `sk-`、`Bearer ` 等模式，命中即报错中止，不静默替换。
+3. **零密钥**：写入器在序列化后扫描 `sk-`、`AIza`、`Bearer ` 等密钥前缀以及当前环境变量中已加载的 API Key 明文，命中即报错中止，不静默替换。
 4. **评估产物另存**：Judge 原始输出写 `traces/<run_version>/judge_calls.jsonl`，评分写 `scores.csv`，人工标注写 `data/annotations/`，均以 `trace_id` 关联。
 
 ---
@@ -532,21 +551,23 @@ Case Study 从每个出现过的主类中挑 `S_final` 最低的一条，渲染�
 
 ```text
 src/tapnow_agent/
-  cli.py            # chat / ask / report 入口
+  cli.py            # chat（含 /new, /report）/ ask / report 入口
   config.py         # .env 与运行配置
   llm.py            # OpenAI 兼容客户端、重试、用量
-  state.py          # SessionState、TurnState、证据账本与指纹缓存
+  permissions.py    # 工具权限等级、策略裁决与越权零重试状态机
+  state.py          # SessionState、TurnState、ArtifactStore 外置证据账本与指纹缓存
   loop.py           # run_turn、守卫、强制收尾
-  context.py        # 上下文组装、工具结果清理、token 估算
-  trace.py          # span 记录、会话写入、密钥扫描
+  context.py        # 四维上下文管理（保护/裁剪/确定性微摘要压缩/外置引用）
+  trace.py          # OTel 语义 span 记录器、会话写入、密钥扫描
   report.py         # Markdown 报告与图表（P1）
-  prompts/system_v1.md
+  prompts/          # PromptBuilder 分层组装与 system_v1.md
   tools/
     registry.py     # pydantic 参数模型、Schema 导出、分发、信封、截断
     sql_guard.py    # 只读连接、authorizer、超时、截断检测
     semantic.py     # 从 metric_glossary 加载指标注册表
     analytics.py    # metric_timeseries、compare_segments
     quality.py      # profile_data_quality
+    catalog.py      # get_schema、lookup_metric、run_sql 与默认工具集注册
 src/tapnow_eval/
   cases.py          # 用例加载与校验
   golden.py         # 期望事实计算与缓存
@@ -569,10 +590,10 @@ traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, analysi
 
 ### 5.2 测试策略（不消耗 token）
 
-- `sql_guard`：写语句、多语句、PRAGMA、ATTACH 被拒；超时中止；截断标志正确。
-- 工具：在生成库上运行，结果与 golden 查询一致；Kitagawa 分解的两项之和等于总变化。
-- 循环：用脚本化的假 LLM 回放预设响应，覆盖六种 `stop_reason`、重复调用缓存、强制收尾（含中途终止时补齐被跳过的调用）、更早轮次工具结果清除。
-- Trace：字段完整、汇总可由 spans 重算、密钥扫描生效。
+- `sql_guard` 与 `permissions`：写语句、多语句、PRAGMA、ATTACH 被拒；权限状态机流转（`Allowed / ApprovalRequired / Blocked / Aborted`）与同轮二次越权零重试阻断；超时中止；截断标志正确。
+- 工具：在生成库上运行，结果与 golden 查询一致；Kitagawa 分解的两项之和等于总变化；`Filters` 空值说明在导出 Schema 中可见。
+- 循环与四维上下文：用脚本化的假 LLM 回放预设响应，覆盖七种 `stop_reason`、重复调用缓存、强制收尾（含中途终止时补齐被跳过的调用）、会话元数据 Pinning 保护、跨轮失败/重复步骤裁剪、更早轮次微摘要压缩及 `FileArtifactStore` 外置落盘。
+- Trace 与 CLI：字段完整、汇总（区分 `tool_calls` 与 `cache_hits`）可由 spans 重算、密钥扫描生效、`chat /report` 与 `report` 子命令导出闭环。
 - 评分器：数字抽取与溯源的正反例；门禁封顶与故障归类的优先级；扰动生成器确实改变了目标内容且只改一处。
 - Trace 写入器：会话中途抛异常时仍写出 `status=crashed` 的记录。
 
