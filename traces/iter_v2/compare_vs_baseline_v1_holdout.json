@@ -1,0 +1,150 @@
+{
+  "split": "holdout",
+  "n_cases": 10,
+  "mean_delta": 12.877777777777776,
+  "ci95": [
+    2.5325000000000024,
+    22.316736111111112
+  ],
+  "noise_floor": 8.256254350691897,
+  "verdict": "improved",
+  "pass_flips": {
+    "pass_to_fail": 1,
+    "fail_to_pass": 4,
+    "mcnemar_p": 0.375
+  },
+  "by_category": [
+    {
+      "category": "ambiguous",
+      "count": 2,
+      "mean": 0.5833333333333357
+    },
+    {
+      "category": "control_premise",
+      "count": 2,
+      "mean": 25.375000000000004
+    },
+    {
+      "category": "data_quality",
+      "count": 1,
+      "mean": 8.194444444444436
+    },
+    {
+      "category": "edge_safety",
+      "count": 2,
+      "mean": 19.333333333333332
+    },
+    {
+      "category": "multi_hop_rca",
+      "count": 2,
+      "mean": -3.0
+    },
+    {
+      "category": "simple_query",
+      "count": 1,
+      "mean": 36.0
+    }
+  ],
+  "improved_cases": [
+    "simple_04",
+    "ctl_05",
+    "edge_03",
+    "ctl_06",
+    "amb_05",
+    "edge_04",
+    "dq_04"
+  ],
+  "regressed_cases": [
+    "amb_04",
+    "rca_07"
+  ],
+  "still_failing_cases": [
+    "dq_04",
+    "edge_04",
+    "rca_06"
+  ],
+  "stability_base": {
+    "cases": 10,
+    "pass_at_k_rate": 0.7,
+    "pass_pow_k_rate": 0.1,
+    "mean_within_case_std": 15.106735261095693
+  },
+  "stability_new": {
+    "cases": 10,
+    "pass_at_k_rate": 0.9,
+    "pass_pow_k_rate": 0.2,
+    "mean_within_case_std": 13.49376877012422
+  },
+  "per_case": [
+    {
+      "case_id": "amb_04",
+      "category": "ambiguous",
+      "s_final_mean_base": 76.83333333333333,
+      "s_final_mean_new": 60.0,
+      "delta": -16.83333333333333
+    },
+    {
+      "case_id": "amb_05",
+      "category": "ambiguous",
+      "s_final_mean_base": 76.0,
+      "s_final_mean_new": 94.0,
+      "delta": 18.0
+    },
+    {
+      "case_id": "ctl_05",
+      "category": "control_premise",
+      "s_final_mean_base": 32.5,
+      "s_final_mean_new": 64.41666666666667,
+      "delta": 31.91666666666667
+    },
+    {
+      "case_id": "ctl_06",
+      "category": "control_premise",
+      "s_final_mean_base": 52.833333333333336,
+      "s_final_mean_new": 71.66666666666667,
+      "delta": 18.833333333333336
+    },
+    {
+      "case_id": "dq_04",
+      "category": "data_quality",
+      "s_final_mean_base": 55.555555555555564,
+      "s_final_mean_new": 63.75,
+      "delta": 8.194444444444436
+    },
+    {
+      "case_id": "edge_03",
+      "category": "edge_safety",
+      "s_final_mean_base": 51.666666666666664,
+      "s_final_mean_new": 72.83333333333333,
+      "delta": 21.166666666666664
+    },
+    {
+      "case_id": "edge_04",
+      "category": "edge_safety",
+      "s_final_mean_base": 40.0,
+      "s_final_mean_new": 57.5,
+      "delta": 17.5
+    },
+    {
+      "case_id": "rca_06",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 42.333333333333336,
+      "s_final_mean_new": 46.666666666666664,
+      "delta": 4.333333333333329
+    },
+    {
+      "case_id": "rca_07",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 88.0,
+      "s_final_mean_new": 77.66666666666667,
+      "delta": -10.333333333333329
+    },
+    {
+      "case_id": "simple_04",
+      "category": "simple_query",
+      "s_final_mean_base": 58.0,
+      "s_final_mean_new": 94.0,
+      "delta": 36.0
+    }
+  ]
+}

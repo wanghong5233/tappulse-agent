@@ -1,0 +1,25 @@
+{
+  "n_trials": 90,
+  "n_scored": 90,
+  "unscored_trace_ids": [],
+  "overlooked_by_gate": [
+    "baseline_v1.dq_01.t1",
+    "baseline_v1.simple_01.t2",
+    "baseline_v1.simple_01.t1",
+    "baseline_v1.simple_01.t3",
+    "baseline_v1.simple_03.t3",
+    "baseline_v1.simple_03.t1",
+    "baseline_v1.simple_03.t2",
+    "baseline_v1.simple_04.t3",
+    "baseline_v1.simple_04.t2",
+    "baseline_v1.rca_01.t1",
+    "baseline_v1.rca_01.t3",
+    "baseline_v1.rca_06.t2",
+    "baseline_v1.rca_06.t3",
+    "baseline_v1.dq_02.t1",
+    "baseline_v1.amb_05.t1",
+    "baseline_v1.amb_03.t2",
+    "baseline_v1.edge_03.t2",
+    "baseline_v1.edge_04.t3"
+  ]
+}

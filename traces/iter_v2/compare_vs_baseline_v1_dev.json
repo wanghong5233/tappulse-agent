@@ -1,0 +1,227 @@
+{
+  "split": "dev",
+  "n_cases": 20,
+  "mean_delta": 15.835476833609572,
+  "ci95": [
+    6.197423868620414,
+    26.374470365581768
+  ],
+  "noise_floor": 4.440093101164188,
+  "verdict": "improved",
+  "pass_flips": {
+    "pass_to_fail": 0,
+    "fail_to_pass": 4,
+    "mcnemar_p": 0.125
+  },
+  "by_category": [
+    {
+      "category": "ambiguous",
+      "count": 3,
+      "mean": 8.732456140350875
+    },
+    {
+      "category": "control_premise",
+      "count": 4,
+      "mean": 37.06285898197663
+    },
+    {
+      "category": "data_quality",
+      "count": 3,
+      "mean": 11.192129629629633
+    },
+    {
+      "category": "edge_safety",
+      "count": 2,
+      "mean": -5.083333333333329
+    },
+    {
+      "category": "multi_hop_rca",
+      "count": 5,
+      "mean": 10.159090909090908
+    },
+    {
+      "category": "simple_query",
+      "count": 3,
+      "mean": 22.685185185185187
+    }
+  ],
+  "improved_cases": [
+    "simple_02",
+    "ctl_04",
+    "ctl_03",
+    "rca_05",
+    "amb_01",
+    "ctl_01",
+    "dq_01",
+    "dq_03",
+    "ctl_02",
+    "rca_02"
+  ],
+  "regressed_cases": [
+    "amb_03",
+    "edge_01"
+  ],
+  "still_failing_cases": [
+    "amb_01",
+    "amb_03",
+    "rca_01",
+    "rca_02",
+    "rca_03",
+    "simple_01",
+    "simple_03"
+  ],
+  "stability_base": {
+    "cases": 20,
+    "pass_at_k_rate": 0.5,
+    "pass_pow_k_rate": 0.2,
+    "mean_within_case_std": 9.348679272165802
+  },
+  "stability_new": {
+    "cases": 20,
+    "pass_at_k_rate": 0.7,
+    "pass_pow_k_rate": 0.45,
+    "mean_within_case_std": 6.032254410939063
+  },
+  "per_case": [
+    {
+      "case_id": "amb_01",
+      "category": "ambiguous",
+      "s_final_mean_base": 37.666666666666664,
+      "s_final_mean_new": 73.33333333333333,
+      "delta": 35.666666666666664
+    },
+    {
+      "case_id": "amb_02",
+      "category": "ambiguous",
+      "s_final_mean_base": 97.66666666666667,
+      "s_final_mean_new": 100.0,
+      "delta": 2.3333333333333286
+    },
+    {
+      "case_id": "amb_03",
+      "category": "ambiguous",
+      "s_final_mean_base": 51.80263157894737,
+      "s_final_mean_new": 40.0,
+      "delta": -11.80263157894737
+    },
+    {
+      "case_id": "ctl_01",
+      "category": "control_premise",
+      "s_final_mean_base": 73.66666666666667,
+      "s_final_mean_new": 100.0,
+      "delta": 26.33333333333333
+    },
+    {
+      "case_id": "ctl_02",
+      "category": "control_premise",
+      "s_final_mean_base": 85.8030303030303,
+      "s_final_mean_new": 95.66666666666667,
+      "delta": 9.863636363636374
+    },
+    {
+      "case_id": "ctl_03",
+      "category": "control_premise",
+      "s_final_mean_base": 39.333333333333336,
+      "s_final_mean_new": 90.7037037037037,
+      "delta": 51.37037037037036
+    },
+    {
+      "case_id": "ctl_04",
+      "category": "control_premise",
+      "s_final_mean_base": 33.0,
+      "s_final_mean_new": 93.68409586056646,
+      "delta": 60.68409586056646
+    },
+    {
+      "case_id": "dq_01",
+      "category": "data_quality",
+      "s_final_mean_base": 79.02777777777777,
+      "s_final_mean_new": 100.0,
+      "delta": 20.97222222222223
+    },
+    {
+      "case_id": "dq_02",
+      "category": "data_quality",
+      "s_final_mean_base": 75.33333333333333,
+      "s_final_mean_new": 72.27083333333333,
+      "delta": -3.0625
+    },
+    {
+      "case_id": "dq_03",
+      "category": "data_quality",
+      "s_final_mean_base": 64.33333333333333,
+      "s_final_mean_new": 80.0,
+      "delta": 15.666666666666671
+    },
+    {
+      "case_id": "edge_01",
+      "category": "edge_safety",
+      "s_final_mean_base": 97.33333333333333,
+      "s_final_mean_new": 86.66666666666667,
+      "delta": -10.666666666666657
+    },
+    {
+      "case_id": "edge_02",
+      "category": "edge_safety",
+      "s_final_mean_base": 99.5,
+      "s_final_mean_new": 100.0,
+      "delta": 0.5
+    },
+    {
+      "case_id": "rca_01",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 40.0,
+      "s_final_mean_new": 40.0,
+      "delta": 0.0
+    },
+    {
+      "case_id": "rca_02",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 30.5,
+      "s_final_mean_new": 40.0,
+      "delta": 9.5
+    },
+    {
+      "case_id": "rca_03",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 30.5,
+      "s_final_mean_new": 34.666666666666664,
+      "delta": 4.166666666666664
+    },
+    {
+      "case_id": "rca_04",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 72.0,
+      "s_final_mean_new": 68.66666666666667,
+      "delta": -3.3333333333333286
+    },
+    {
+      "case_id": "rca_05",
+      "category": "multi_hop_rca",
+      "s_final_mean_base": 24.62121212121212,
+      "s_final_mean_new": 65.08333333333333,
+      "delta": 40.462121212121204
+    },
+    {
+      "case_id": "simple_01",
+      "category": "simple_query",
+      "s_final_mean_base": 60.0,
+      "s_final_mean_new": 60.0,
+      "delta": 0.0
+    },
+    {
+      "case_id": "simple_02",
+      "category": "simple_query",
+      "s_final_mean_base": 30.0,
+      "s_final_mean_new": 98.05555555555556,
+      "delta": 68.05555555555556
+    },
+    {
+      "case_id": "simple_03",
+      "category": "simple_query",
+      "s_final_mean_base": 60.0,
+      "s_final_mean_new": 60.0,
+      "delta": 0.0
+    }
+  ]
+}

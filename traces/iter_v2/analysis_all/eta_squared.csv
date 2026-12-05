@@ -1,0 +1,7 @@
+slice,unit,n,n_groups,eta_squared
+category,case,30,6,0.33558234589011326
+tool_bucket,trial,90,4,0.3194680116346722
+token_band,trial,90,4,0.30935649812726335
+latency_band,trial,90,4,0.2754183555961825
+multi_turn,case,30,2,0.12388040979321474
+clarity,case,30,2,0.00019037271413223055

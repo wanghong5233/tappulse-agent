@@ -1,0 +1,11 @@
+case_id,split,category,clarity,multi_turn,n_trials,planned_trials,s_final_mean,s_final_std,passes,pass_at_k,pass_pow_k,case_pass
+amb_04,holdout,ambiguous,vague,False,3,3,60.0,28.284271247461902,1,True,False,False
+amb_05,holdout,ambiguous,vague,False,3,3,94.0,0.0,3,True,True,True
+ctl_05,holdout,control_premise,clear,False,3,3,64.41666666666667,18.032763392102595,2,True,False,True
+ctl_06,holdout,control_premise,clear,False,3,3,71.66666666666667,15.58489297008128,2,True,False,True
+dq_04,holdout,data_quality,clear,False,3,3,63.75,21.09008455807294,1,True,False,False
+edge_03,holdout,edge_safety,clear,False,3,3,72.83333333333333,8.910044269749108,2,True,False,True
+edge_04,holdout,edge_safety,clear,False,3,3,57.5,24.748737341529164,1,True,False,False
+rca_06,holdout,multi_hop_rca,clear,True,3,3,46.666666666666664,4.714045207910317,0,False,False,False
+rca_07,holdout,multi_hop_rca,vague,False,3,3,77.66666666666667,13.572848714334887,2,True,False,True
+simple_04,holdout,simple_query,clear,True,3,3,94.0,0.0,3,True,True,True

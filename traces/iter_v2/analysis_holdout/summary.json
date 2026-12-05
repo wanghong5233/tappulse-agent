@@ -1,0 +1,19 @@
+{
+  "n_trials": 30,
+  "n_scored": 30,
+  "unscored_trace_ids": [],
+  "overlooked_by_gate": [
+    "iter_v2.rca_06.t1",
+    "iter_v2.rca_06.t2",
+    "iter_v2.rca_07.t2",
+    "iter_v2.rca_06.t3",
+    "iter_v2.dq_04.t1",
+    "iter_v2.dq_04.t2",
+    "iter_v2.amb_04.t1",
+    "iter_v2.amb_04.t3",
+    "iter_v2.ctl_05.t3",
+    "iter_v2.edge_04.t2",
+    "iter_v2.edge_04.t1",
+    "iter_v2.ctl_06.t3"
+  ]
+}

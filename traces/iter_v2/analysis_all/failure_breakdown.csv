@@ -1,0 +1,6 @@
+primary_class,ambiguous,control_premise,data_quality,edge_safety,multi_hop_rca,simple_query,All
+All,7,2,3,4,15,6,37
+hallucination,5,1,2,3,12,0,23
+incomplete_answer,2,0,1,1,1,6,11
+intent_misread,0,0,0,0,2,0,2
+loop_or_abort,0,1,0,0,0,0,1

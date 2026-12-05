@@ -1,0 +1,42 @@
+{
+  "H1_overbudget_simple": {
+    "n_over": 0,
+    "n_within": 9,
+    "note": "no over-budget simple trials, H1 cannot be tested"
+  },
+  "H2_tool_calls_vs_score": {
+    "n": 60,
+    "spearman_rho": -0.6430423307475097,
+    "p": 3.020472637689214e-08,
+    "bucket_means": {
+      "0-1": {
+        "count": 12,
+        "mean": 86.734375
+      },
+      "2-3": {
+        "count": 28,
+        "mean": 82.6170634920635
+      },
+      "4-6": {
+        "count": 11,
+        "mean": 63.45929887106358
+      },
+      "7+": {
+        "count": 9,
+        "mean": 49.361111111111114
+      }
+    }
+  },
+  "H3_e2_misjudgement": {
+    "e2_trials": 3,
+    "e2_misjudged_as_failure": 0,
+    "e1e3_trials": 9,
+    "e1e3_locating_failures": 6,
+    "fisher_p_one_sided": 1.0
+  },
+  "H4_repeat_prior_turn": {
+    "multi_turn_sessions": 6,
+    "sessions_with_repeat": 0,
+    "total_repeated_calls": 0
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "n_trials": 60,
+  "n_scored": 60,
+  "unscored_trace_ids": [],
+  "overlooked_by_gate": [
+    "iter_v2.simple_01.t3",
+    "iter_v2.simple_01.t2",
+    "iter_v2.simple_01.t1",
+    "iter_v2.simple_03.t1",
+    "iter_v2.simple_03.t2",
+    "iter_v2.simple_03.t3",
+    "iter_v2.rca_01.t3",
+    "iter_v2.rca_03.t1",
+    "iter_v2.rca_02.t2",
+    "iter_v2.rca_01.t2",
+    "iter_v2.rca_02.t3",
+    "iter_v2.rca_03.t3",
+    "iter_v2.rca_05.t3",
+    "iter_v2.dq_02.t1",
+    "iter_v2.amb_01.t1",
+    "iter_v2.amb_01.t3",
+    "iter_v2.amb_03.t2",
+    "iter_v2.amb_03.t3",
+    "iter_v2.amb_03.t1",
+    "iter_v2.edge_01.t1"
+  ]
+}
