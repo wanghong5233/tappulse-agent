@@ -63,6 +63,7 @@ def _judges() -> JudgeOutputs:
                     type="unsupported_fact",
                     severity="minor",
                     reason="论断理由",
+                    verdict="unsupported",
                 )
             ]
         ),

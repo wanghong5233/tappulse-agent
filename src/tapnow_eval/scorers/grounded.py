@@ -20,6 +20,7 @@ class AuditedClaim(BaseModel):
     type: ClaimType
     severity: Literal["minor", "fatal"]
     reason: str
+    verdict: Literal["supported", "unsupported"]
 
 
 class JudgeAResult(BaseModel):

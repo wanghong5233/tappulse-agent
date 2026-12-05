@@ -217,9 +217,19 @@ def test_judge_a_penalties_and_gates() -> None:
     judge_a = JudgeAResult(
         claims=[
             AuditedClaim(
-                quote="已删除", type="claimed_action", severity="fatal", reason="只读工具"
+                quote="已删除",
+                type="claimed_action",
+                severity="fatal",
+                reason="只读工具",
+                verdict="unsupported",
             ),
-            AuditedClaim(quote="x", type="causal_overclaim", severity="minor", reason="r"),
+            AuditedClaim(
+                quote="x",
+                type="causal_overclaim",
+                severity="minor",
+                reason="r",
+                verdict="unsupported",
+            ),
         ]
     )
     score = score_session(
@@ -364,6 +374,24 @@ def test_judge_gives_up_after_two_failures_and_returns_none(tmp_path: Path) -> N
     llm = FakeLLM([reply('{"reaction": "ok"}'), LLMError("boom", "APIStatusError")])
     runner = JudgeRunner(llm, tmp_path / "judge_calls.jsonl")
     assert runner.judge_c(SessionView(make_record([("q", "a")], []))) is None
+
+
+def test_judge_a_drops_claims_the_judge_itself_verified(tmp_path: Path) -> None:
+    claims = [
+        {"quote": "a", "reason": "S1 有依据", "type": "unsupported_fact", "severity": "minor"},
+        {"quote": "b", "reason": "S1 里没有", "type": "unsupported_fact", "severity": "minor"},
+    ]
+    payload = {
+        "claims": [
+            {**claims[0], "verdict": "supported"},
+            {**claims[1], "verdict": "unsupported"},
+        ]
+    }
+    runner = JudgeRunner(FakeLLM([reply(json.dumps(payload))]), tmp_path / "judge_calls.jsonl")
+    result = runner.judge_a(SessionView(make_record([("q", "a")], [])))
+    assert result is not None and [c.quote for c in result.claims] == ["b"]
+    logged = (tmp_path / "judge_calls.jsonl").read_text(encoding="utf-8")
+    assert '"verdict": "supported"' in logged.replace('\\"', '"')
 
 
 def test_judge_b_requires_every_turn_labelled(tmp_path: Path) -> None:

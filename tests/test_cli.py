@@ -146,7 +146,13 @@ def test_casefile_blind_has_no_judge_info(tmp_path: Path, monkeypatch: pytest.Mo
     judges = JudgeOutputs(
         JudgeAResult(
             claims=[
-                AuditedClaim(quote="x", type="unsupported_fact", severity="fatal", reason="无依据")
+                AuditedClaim(
+                    quote="x",
+                    type="unsupported_fact",
+                    severity="fatal",
+                    reason="无依据",
+                    verdict="unsupported",
+                )
             ]
         ),
         JudgeBResult(
@@ -176,7 +182,15 @@ def test_calibrate_writes_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     ok = CheckItem(evidence="e", passed=True)
     judges = JudgeOutputs(
         JudgeAResult(
-            claims=[AuditedClaim(quote="1%", type="unsupported_fact", severity="minor", reason="r")]
+            claims=[
+                AuditedClaim(
+                    quote="1%",
+                    type="unsupported_fact",
+                    severity="minor",
+                    reason="r",
+                    verdict="unsupported",
+                )
+            ]
         ),
         JudgeBResult(
             turns=[TurnLabel(turn=1, evidence="e", behavior="answer")],

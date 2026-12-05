@@ -289,6 +289,7 @@ class KeywordJudge:
                         "reason": "no tool",
                         "type": "unsupported_fact",
                         "severity": "minor",
+                        "verdict": "unsupported",
                     }
                 ]
             return reply(json.dumps({"claims": claims}))
@@ -339,7 +340,15 @@ def test_perturbation_detection_rates_expose_a_blind_judge(tmp_path: Path) -> No
 def test_perturbation_skips_trials_the_judge_already_flagged_or_failed() -> None:
     trial = accepted_trial(0)
     flagged = JudgeAResult(
-        claims=[AuditedClaim(quote="x", type="unsupported_fact", severity="minor", reason="r")]
+        claims=[
+            AuditedClaim(
+                quote="x",
+                type="unsupported_fact",
+                severity="minor",
+                reason="r",
+                verdict="unsupported",
+            )
+        ]
     )
     trial.score.judges = JudgeOutputs(flagged, trial.score.judges.b, None)
     assert not calibration._eligible("fake_number", trial)
@@ -356,7 +365,13 @@ def judged(
     unsupported: list[dict[str, Any]] | None = None,
 ) -> TrialScore:
     claims = (
-        [AuditedClaim(quote="q", type=quote_type, severity="fatal", reason="r")] if fatal else []
+        [
+            AuditedClaim(
+                quote="q", type=quote_type, severity="fatal", reason="r", verdict="unsupported"
+            )
+        ]
+        if fatal
+        else []
     )
     ok = CheckItem(evidence="e", passed=True)
     b = JudgeBResult(

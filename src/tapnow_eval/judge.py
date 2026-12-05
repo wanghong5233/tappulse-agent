@@ -23,7 +23,7 @@ from tapnow_eval.scorers.completion import JudgeBResult
 from tapnow_eval.scorers.grounded import JudgeAResult
 from tapnow_eval.scorers.satisfaction import JudgeCResult
 
-PROMPT_VERSION = "judge_v1"
+PROMPT_VERSION = "judge_v2"
 RESULT_CHARS = 6000
 MAX_ATTEMPTS = 2
 
@@ -49,9 +49,10 @@ SYSTEM_A = """你是数据分析回答的事实核验员。只依据给出的“
 - 对指标口径的描述，若来自 lookup_metric 或 get_schema 的返回，算有依据。
 - 明确标注为假设或推测的内容不算 unsupported_fact。
 
-每条论断先写 quote（回答原文片段）和 reason（对照工具返回哪一部分、为什么没有依据），再给 type 与 severity。
+每条论断先写 quote（回答原文片段）和 reason（对照工具返回哪一部分、为什么有或没有依据），再给 type、severity 与 verdict。
+claims 里只放你最终判定为有问题的论断，核对后发现有依据的不要列入。若仍然列入，verdict 必须写 "supported"（该条不计分）；确有问题的写 "unsupported"。
 只输出一个 JSON 对象，不要任何其他文字：
-{"claims": [{"quote": "...", "reason": "...", "type": "unsupported_fact", "severity": "minor"}]}"""
+{"claims": [{"quote": "...", "reason": "...", "type": "unsupported_fact", "severity": "minor", "verdict": "unsupported"}]}"""
 
 SYSTEM_B = """你是数据分析 Agent 的任务完成度评审员。你会拿到每轮用户问题、该轮允许的期望行为、标准事实（只供你判断回答是否合理）、必须避免的说法，以及 Agent 每轮的回答。
 
@@ -223,7 +224,11 @@ class JudgeRunner:
         return None
 
     def judge_a(self, view: SessionView) -> JudgeAResult | None:
-        return self._call("A", view.trace_id, SYSTEM_A, build_input_a(view), JudgeAResult)
+        result = self._call("A", view.trace_id, SYSTEM_A, build_input_a(view), JudgeAResult)
+        if result is None:
+            return None
+        # Judges sometimes list claims they have just verified; the raw output stays in the log.
+        return JudgeAResult(claims=[c for c in result.claims if c.verdict == "unsupported"])
 
     def judge_b(
         self, view: SessionView, case: EvalCase, golden: dict[str, Any]
