@@ -13,12 +13,11 @@
 
 ## 当前阶段
 
-**M3 完成、M4 进行中 · `baseline_v1`（30×3，90/90 会话）已采集，主 Judge 已完整打分，复评 Judge 未补全**（Agent `qwen3.8-flash`、主 Judge `deepseek-v4-pro-0813`、复评 Judge `kimi-k3`）。
+**M3 重做中 · 模型改为低价档后须重跑基线**（Agent `qwen3.7-flash`、主 Judge `deepseek-v4.1-flash`、复评 Judge `kimi-k2.5`；此前用 `qwen3.8-flash` / `deepseek-v4-pro-0813` / `kimi-k3` 跑过一遍 `baseline_v1`，成本偏高，仅作历史）。
 
-- **阻塞**：复评 Judge 重评时 90 条中有 34 条返回账号侧 `Arrearage`（欠费拒绝），须先确认百炼账号余额与按量计费状态，再补跑 `score --judge secondary`，然后重跑 `calibrate --perturb`（目前的 `calibration.json` 基于不完整数据，不可引用）。
-- **待人工**：① 通读 `data/eval_cases.yaml` 的 30 条用例措辞；② 对 `data/annotations/human_labels.csv` 里的 10 条做盲标（`temp/casefiles/` 已生成盲版会话文件）。
-- **下一步**：复评补全与校准重跑 → 提交 `baseline_v1` 采集产物 → 分层分析与 Case Study → 落地 1 条改动并用 dev 复评，holdout 在改动确定前由 `analyze` 封存。
-- **基线要点（主 Judge）**：通过 29/90；48 次会话触发 G4（步数上限）；`multi_hop_rca` 21 次全未通过。
+- **阻塞**：百炼账号当前对所有模型（含千问）返回 `Arrearage`（欠费拒绝），须先在控制台确认余额与按量计费状态；恢复后先实测三个新模型的合约，再重跑基线与重评。`traces/baseline_v1/` 里的现有产物与 `calibration.json` 来自旧模型，不可引用，也尚未提交。
+- **待人工**：① 通读 `data/eval_cases.yaml` 的 30 条用例措辞；② 新基线出来后，对 `data/annotations/human_labels.csv` 抽出的 10 条做盲标（旧模型的盲标会话文件作废）。
+- **下一步**：账号恢复 → 实测三个新模型 → 用新模型重跑 `baseline_v1`（先删旧产物）→ 主 Judge 打分、复评抽样 → `calibrate --perturb` → 提交基线产物 → 分层分析与 Case Study → 落地 1 条改动并用 dev 复评，holdout 在改动确定前由 `analyze` 封存。
 
 ## 后续主干路线
 
