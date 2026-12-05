@@ -212,3 +212,19 @@ def test_calibrate_writes_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert payload["rule_vs_judge"]["n"] == 1
     assert payload["judge_agreement"]["dimensions"]["reaction"]["n"] == 1
     assert "perturbation" not in payload
+
+
+def test_score_trial_filter_scores_only_matching_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_root(monkeypatch, tmp_path)
+    s1 = make_score("simple_01", 1, 80.0)
+    s2 = make_score("simple_01", 2, 80.0)
+    _write_run(tmp_path, "vtrial", [s1, s2])
+    (tmp_path / "vtrial" / "run_manifest.json").write_text(
+        json.dumps({"system_prompt": "sys"}), encoding="utf-8"
+    )
+    assert main(["score", "--run-version", "vtrial", "--judge", "none", "--trial", "1"]) == 0
+    scored = json.loads((tmp_path / "vtrial" / "scores_rule_only.json").read_text(encoding="utf-8"))
+    assert [item["trial"] for item in scored] == [1]
+

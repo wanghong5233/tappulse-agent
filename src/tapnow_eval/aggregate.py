@@ -248,8 +248,9 @@ def score_run(
     judge: JudgeRunner | None,
     workers: int = 4,
     on_scored: Callable[[TrialScore], None] | None = None,
+    trial: int | None = None,
 ) -> list[TrialScore]:
-    """Score every session in sessions.jsonl. judge=None gives rule-only scores (D2-D4 missing)."""
+    """Score sessions in sessions.jsonl (optionally filtered to one trial number)."""
 
     def one(record: dict[str, Any]) -> TrialScore:
         case = cases[record["case_id"]]
@@ -267,7 +268,7 @@ def score_run(
         )
 
     latest = {(r["case_id"], r["trial"]): r for r in read_sessions(sessions_path)}
-    records = list(latest.values())
+    records = [r for r in latest.values() if trial is None or r.get("trial") == trial]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         scores = []
         for score in pool.map(one, records):

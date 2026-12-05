@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     score.add_argument("--run-version", required=True)
     score.add_argument("--judge", choices=("primary", "secondary", "none"), default="primary")
     score.add_argument("--workers", type=int, default=4)
+    score.add_argument("--trial", type=int, default=None, help="only score a single trial number")
     score.set_defaults(func=cmd_score)
 
     analyze = sub.add_parser("analyze", help="stratified analysis of one run")
@@ -178,7 +179,9 @@ def cmd_score(args: argparse.Namespace) -> int:
 
     cases = {case.case_id: case for case in load_cases()}
     golden = compute_golden(list(cases.values()))
-    scores = score_run(sessions_path, cases, golden, prompt, judge, workers=args.workers)
+    scores = score_run(
+        sessions_path, cases, golden, prompt, judge, workers=args.workers, trial=args.trial
+    )
     save_scores(scores, directory / json_name)
     write_scores_csv(scores, _latest_records(sessions_path), directory / csv_name)
     print(f"已评分 {len(scores)} 条，写入 {json_name}")

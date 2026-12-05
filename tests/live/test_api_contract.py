@@ -89,3 +89,20 @@ def test_thinking_mode_with_tools_reports_actual_behaviour(settings: Settings, t
         f"\n[thinking] accepted; tool_calls={len(resp.tool_calls)} "
         f"reasoning_returned={bool(resp.reasoning)}"
     )
+
+
+def test_judge_endpoints_accept_temp_zero_and_non_thinking(settings: Settings) -> None:
+    for tag, ep in (("judge", settings.judge), ("judge2", settings.judge2)):
+        if ep is None:
+            continue
+        resp = OpenAIChat(ep, temperature=0.0, enable_thinking=False).chat(
+            [{"role": "user", "content": '只输出 JSON：{"ok": true}'}], []
+        )
+        assert resp.content and "true" in resp.content.lower(), (
+            f"{tag} ({ep.model}) bad reply: {resp.content!r}"
+        )
+        print(
+            f"\n[{tag}] model={ep.model} in={resp.usage.input_tokens} "
+            f"out={resp.usage.output_tokens} reasoning={bool(resp.reasoning)}"
+        )
+
