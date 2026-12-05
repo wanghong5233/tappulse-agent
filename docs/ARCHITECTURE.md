@@ -360,7 +360,7 @@ flowchart TB
     S2 & S3 & S4 --> K[calibration.py<br/>Judge 可靠性验证]
     X[扰动样本] --> K
     J2[第二家族 Judge 复评] --> K
-    H[human_labels.csv<br/>10 条抽样] --> K
+    H[预留业务专家盲标接口] -.-> K
 ```
 
 ### 4.3 评测集
@@ -497,14 +497,14 @@ Case Study 从每个出现过的主类中挑 `S_final` 最低的一条，渲染�
 
 ### 4.8 Judge 可靠性验证
 
-人工大规模标注不现实，可靠性主要靠三项零人工验证，人工只做小样本兜底；四项结果都写进报告，样本量如实注明。
+脱离真实业务方与专用可视化标注工作台时，由系统开发者自标原始 JSON 轨迹不仅阅读成本高，还会引入同源主观偏见（开发者用自身心智模型校验自身编写的量规，无法充当独立业务金标）。因此本次实测评测不伪造或强凑非业务人员的手工标注，而是完全依靠**三项零人工自动验证**定量暴露裁判边界，同时在代码中保留面向真实业务专家的盲标接入能力；三项实测结果如实写入报告。
 
 1. **扰动测试**（借鉴评估模型盲点检测的做法）：取 Judge 判为合格的回答，由代码做已知方向的扰动——插入一个工具返回中不存在的数字、把主导切片换成错误取值、把“相关”改写成“导致”、删去口径声明。标签由构造方式决定，报告每类扰动的 Judge 检出率。
-2. **跨家族复评**（借鉴多家族评审团 PoLL）：基线全部会话由另一家族的 `JUDGE2_MODEL` 再评一遍，计算两 Judge 在行为标签、致命幻觉、reaction 上的 Cohen's κ；分歧样本进入人工抽样池。
-3. **规则与 Judge 交叉核对**：D2 数字溯源规则判为无依据的数字，与 Judge A 列出的 `unsupported_fact` 互相比对，报告两者的一致率与各自独有的检出。
-4. **人工抽样**：从基线按类别分层抽 10 条（优先纳入两 Judge 分歧样本），本人在不看 Judge 结果的前提下只标是/否项与三分类 reaction，计算与 Judge 的一致率与 κ（n = 10 时区间很宽，只作方向参考）。标注模板与 `calibration.py` 支持扩大样本。
+2. **跨家族复评**（借鉴多家族评审团 PoLL）：基线抽样会话（`trial = 1` 全覆盖 30 道独立用例）由另一家族的 `JUDGE2_MODEL` 独立复评，计算两 Judge 在行为标签、致命幻觉、reaction 上的 Cohen's κ，识别分歧样本池。
+3. **规则与 Judge 交叉核对**：D2 数字溯源规则判为无依据的数字，与 Judge A 列出的 `unsupported_fact` / `misattribution` 互相比对，报告两者的一致率与各自独有的检出。
+4. **预留业务专家盲标接口（工程扩展槽，单人离线环境不强填）**：`calibration.py` 与 `casefile --blind` 实现分层分歧优先抽样、剥离评分的脱敏导出及 `human_agreement` 一致性统计，供后续接入真实业务运营与可视化标注台时启用；当前缺乏真实业务方校准作为评估体系的首要局限在报告中正面阐明。
 
-**判定**：校准与人工盲标抽样默认严格限定在 `dev` 集（防 `holdout` 泄漏）；某维度扰动检出率 < 70% 或跨家族 κ < 0.4 时，该维度的 Judge 结果在报告中标为不可靠，并去掉该维度重算合成分作为敏感性分析。
+**判定**：校准默认严格限定在 `dev` 集（防 `holdout` 泄漏）；某维度扰动检出率 < 70% 或跨家族 κ < 0.4 时，该维度的 Judge 结果在报告中标为不可靠，并去掉该维度重算合成分作为敏感性分析。
 
 ### 4.9 分析方法
 
@@ -584,8 +584,7 @@ src/tapnow_eval/
 data/
   generate_db.py
   eval_cases.yaml
-  annotations/human_labels.csv
-traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, analysis/, reports/
+traces/<run_version>/   # sessions.jsonl, judge_calls.jsonl, scores.csv, calibration.json, analysis_dev/, reports/
 ```
 
 数据库文件由脚本生成，不入库；数据指纹保证复现结果一致。
