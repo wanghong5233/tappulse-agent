@@ -135,3 +135,59 @@ def test_agent_cli_report_subcommand_and_chat_slash_report(
     )
     assert rc_rep == 0
     assert (sub_out / "report.md").is_file()
+
+
+def test_agent_cli_ask_tty_and_plain_framing(
+    db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        agent_cli,
+        "load_settings",
+        lambda: Settings(
+            agent=ModelEndpoint("http://localhost/v1", "test-key", "fake-m"),
+            judge=None,
+            judge2=None,
+            enable_thinking=False,
+        ),
+    )
+    fake_plain = FakeLLM(
+        [
+            reply("昨天失败率 9.9% [S1]"),
+            reply(calls=[call("metric_timeseries", _TIMESERIES, "c1")]),
+            reply("### 结论\n真实失败率 **7.0%** [S1]。"),
+        ]
+    )
+    monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake_plain)
+    monkeypatch.delenv("TAPNOW_FORCE_STYLE", raising=False)
+    rc = agent_cli.main(
+        ["--db", str(db_path), "--trace-dir", str(tmp_path / "plain"), "ask", "失败率？"]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "◆ TapPulse" in captured.out
+    assert "\033[" not in captured.out
+    assert "[guardrail] unbacked_citation" in captured.err
+    assert "├─ [S1] metric_timeseries ok" in captured.err
+    assert "└─ steps=1" in captured.err
+
+    fake_tty = FakeLLM(
+        [
+            reply(calls=[call("metric_timeseries", _TIMESERIES, "c2")]),
+            reply("### 结论\n真实失败率 **7.0%** [S1]。"),
+        ]
+    )
+    monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake_tty)
+    monkeypatch.setenv("TAPNOW_FORCE_STYLE", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    rc_tty = agent_cli.main(
+        ["--db", str(db_path), "--trace-dir", str(tmp_path / "tty"), "ask", "失败率？"]
+    )
+    assert rc_tty == 0
+    cap_tty = capsys.readouterr()
+    assert "\033[1;36m◆\033[0m \033[1mTapPulse\033[0m" in cap_tty.out
+    assert "[S1]" in cap_tty.err
+    assert "stop=final_answer" in cap_tty.err
+
