@@ -138,6 +138,10 @@ def test_compare_two_synthetic_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert payload["mean_delta"] > 0
     assert "mcnemar_p" in payload["pass_flips"]
     assert (tmp_path / "v2" / "compare_vs_v1_dev_per_case.csv").is_file()
+    assert main(["summary", "--base", "v1", "--new", "v2"]) == 0
+    _write_run(tmp_path, "baseline_v1", base)
+    _write_run(tmp_path, "iter_v2", new)
+    assert main([]) == 0
 
 
 def test_casefile_blind_has_no_judge_info(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

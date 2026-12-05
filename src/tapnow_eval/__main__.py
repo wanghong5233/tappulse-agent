@@ -60,8 +60,10 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog="tapnow_eval", description="TapNow evaluation pipeline")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(
+        prog="tappulse-eval", description="TapNow evaluation pipeline"
+    )
+    sub = parser.add_subparsers(dest="command", required=False)
 
     run = sub.add_parser("run", help="run eval cases and append sessions")
     run.add_argument("--run-version", required=True)
@@ -131,7 +133,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     exp_tbl.set_defaults(func=cmd_export_table)
 
+    summ = sub.add_parser("summary", help="print compact before/after evaluation overview")
+    summ.add_argument("--base", default="baseline_v1")
+    summ.add_argument("--new", default="iter_v2")
+    summ.set_defaults(func=cmd_summary)
+
     args = parser.parse_args(argv)
+    if args.command is None:
+        args.base = "baseline_v1"
+        args.new = "iter_v2"
+        return int(cmd_summary(args))
     return int(args.func(args))
 
 
@@ -362,6 +373,91 @@ def cmd_export_table(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_summary(args: argparse.Namespace) -> int:
+    base_dir = run_dir(args.base)
+    new_dir = run_dir(args.new)
+    try:
+        base_scores = _load_score_file(base_dir / "scores.json")
+        new_scores = _load_score_file(new_dir / "scores.json")
+    except FileNotFoundError as exc:
+        return _die(f"找不到评分文件：{exc.filename}")
+
+    splits = ["dev"]
+    for sp in ("holdout", "all"):
+        if (new_dir / f"compare_vs_{args.base}_{sp}.json").is_file():
+            splits.append(sp)
+
+    cal_path = base_dir / "calibration.json"
+    if cal_path.is_file():
+        cal = json.loads(cal_path.read_text(encoding="utf-8"))
+        rvj = cal.get("rule_vs_judge") or {}
+        ja = (cal.get("judge_agreement") or {}).get("dimensions") or {}
+        pt = (cal.get("perturbation") or {}).get("rates") or {}
+        k_parts = [
+            f"{k} κ={_fmt(v.get('kappa'))}{'(不可靠)' if v.get('unreliable') else ''}"
+            for k, v in ja.items()
+        ]
+        p_parts = [f"{k}={_fmt(v.get('rate'))}" for k, v in pt.items()]
+        print(f"\n◆ 裁判信度校准（{args.base} · {cal.get('split', 'dev')}）")
+        print(
+            f"  ├─ 规则 vs Judge 一致率={_fmt(rvj.get('agreement'))} (n={rvj.get('n', 0)})"
+            + (f"  |  跨家族复评：{' · '.join(k_parts)}" if k_parts else "")
+        )
+        if p_parts:
+            print(f"  └─ 已知方向扰动检出率：{' · '.join(p_parts)}")
+
+    print(f"\n◆ TapPulse 离线评估复评总览（{args.base} → {args.new}）")
+    print("-" * 86)
+    hdr = (
+        f"{'切分':<9} {'试验通过率 (前→后)':<22}"
+        f" {'配对均值差 (95% CI)':<25} {'多数决翻转':<11} {'McNemar p':<10} {'判定'}"
+    )
+    print(hdr)
+    print("-" * 86)
+    base_df = analysis.to_frame(base_scores)
+    new_df = analysis.to_frame(new_scores)
+    all_cmp: dict[str, Any] | None = None
+    for sp in splits:
+        bs = [s for s in _filter_scores(base_scores, sp) if s.s_final is not None]
+        ns = [s for s in _filter_scores(new_scores, sp) if s.s_final is not None]
+        if not bs or not ns:
+            continue
+        bp = sum(1 for s in bs if s.passed) / len(bs)
+        np_ = sum(1 for s in ns if s.passed) / len(ns)
+        cmp_res = paired_compare(base_df, new_df, split=None if sp == "all" else sp)
+        if sp == "all" or all_cmp is None:
+            all_cmp = cmp_res
+        lo, hi = cmp_res["ci95"]
+        flips = cmp_res["pass_flips"]
+        rate_txt = f"{bp:.1%} → {np_:.1%} ({len(ns)}次)"
+        delta_txt = f"{cmp_res['mean_delta']:+.2f} [{lo:+.2f}, {hi:+.2f}]"
+        flip_txt = f"-{flips['pass_to_fail']} / +{flips['fail_to_pass']}"
+        p_txt = f"{flips['mcnemar_p']:.4f}"
+        print(
+            f"{sp:<9} {rate_txt:<22} {delta_txt:<25}"
+            f" {flip_txt:<11} {p_txt:<10} {cmp_res['verdict']}"
+        )
+    print("-" * 86)
+
+    if all_cmp is not None and len(all_cmp["per_case"]) > 0:
+        pc = all_cmp["per_case"].sort_values("delta", ascending=False)
+        top_up = [
+            f"{r['case_id']}({r['s_final_mean_base']:.0f}→{r['s_final_mean_new']:.0f})"
+            for _, r in pc.head(5).iterrows()
+            if float(r["delta"]) > 5.0
+        ]
+        top_down = [
+            f"{r['case_id']}({r['s_final_mean_base']:.0f}→{r['s_final_mean_new']:.0f})"
+            for _, r in pc.tail(2).iterrows()
+            if float(r["delta"]) < -5.0
+        ]
+        if top_up:
+            print(f"  ▲ 显著改善用例：{' · '.join(top_up)}")
+        if top_down:
+            print(f"  ▼ 回退披露用例：{' · '.join(top_down)}")
+    return 0
+
+
 def _verify_run_fingerprint(
     sessions_path: Path, manifest: dict[str, Any], db_path: Path
 ) -> str | None:
@@ -507,6 +603,25 @@ def _print_analysis(result: dict[str, Any], scores: list[TrialScore]) -> None:
         f"试验 {result['n_trials']}，已评分 {result['n_scored']}，"
         f"通过率 {rate}，η² 最大切面 {_top_eta(result)}"
     )
+    slices = result.get("slices")
+    if slices is not None and len(slices) > 0:
+        tb = slices[slices["slice"] == "tool_bucket"]
+        if len(tb) > 0:
+            parts = [
+                f"{r['group']}步={float(r['pass_rate']):.1%}"
+                f"(n={int(r['n_trials'])},中位{float(r['s_final_median']):.0f})"
+                for _, r in tb.iterrows()
+            ]
+            print(f"  ├─ 工具步数分层：{' · '.join(parts)}")
+    fb = result.get("failure_breakdown")
+    if fb is not None and "All" in fb.columns and len(fb) > 1:
+        f_parts = [
+            f"{idx}={int(row['All'])}"
+            for idx, row in fb.iterrows()
+            if str(idx) != "All" and int(row["All"]) > 0
+        ]
+        if f_parts:
+            print(f"  └─ 失败主因分布：{' · '.join(f_parts)}")
 
 
 def _top_eta(result: dict[str, Any]) -> str:

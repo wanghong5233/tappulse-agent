@@ -19,6 +19,10 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.scripts]
+tappulse = "tapnow_agent.cli:main"
+tappulse-eval = "tapnow_eval.__main__:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

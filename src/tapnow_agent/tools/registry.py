@@ -40,6 +40,13 @@ class ToolContext:
         try:
             return cur.execute(sql, params).fetchall()
         except sqlite3.Error as exc:
+            if "no such table" in str(exc).lower():
+                raise ToolError(
+                    "invalid_args",
+                    f"当前数据源不包含预置业务表（{exc}）",
+                    retryable=True,
+                    hint="请先调用 get_schema 查看实际表结构，并用 run_sql 执行只读查询",
+                ) from exc
             raise ToolError(
                 "internal", f"内部查询失败：{exc}", retryable=False, hint="请报告该问题"
             ) from exc
@@ -278,7 +285,19 @@ class Registry:
                 retryable=True,
                 hint="按工具 Schema 修正参数",
             ) from exc
-        out = tool.fn(ctx, params)
+        try:
+            out = tool.fn(ctx, params)
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                raise ToolError(
+                    "invalid_args",
+                    f"当前数据源不包含预置业务表（{exc}）",
+                    retryable=True,
+                    hint="请先调用 get_schema 查看实际表结构，并用 run_sql 执行只读查询",
+                ) from exc
+            raise ToolError(
+                "internal", f"数据库查询失败：{exc}", retryable=False, hint="请检查 SQL 与表结构"
+            ) from exc
         full_snapshot = copy.deepcopy(out.data)
         data, cut = _fit(out.data, RESULT_MAX_ROWS, RESULT_MAX_CHARS)
         return ToolResult(

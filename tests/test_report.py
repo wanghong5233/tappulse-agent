@@ -104,7 +104,7 @@ def test_agent_cli_report_subcommand_and_chat_slash_report(
     db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace_dir = tmp_path / "traces"
-    inputs = iter(["11 月失败率怎么变了？", f"/report {tmp_path / 'live_rpt'}", "/exit"])
+    inputs = iter(["11 月失败率怎么变了？", "/trace", f"/report {tmp_path / 'live_rpt'}", "/exit"])
     fake_llm = FakeLLM(
         [
             reply(calls=[call("metric_timeseries", _TIMESERIES, "c1")]),
@@ -124,7 +124,8 @@ def test_agent_cli_report_subcommand_and_chat_slash_report(
     monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake_llm)
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
 
-    rc_chat = agent_cli.main(["--db", str(db_path), "--trace-dir", str(trace_dir), "chat"])
+    # Zero-subcommand invocation defaults directly into interactive chat
+    rc_chat = agent_cli.main(["--db", str(db_path), "--trace-dir", str(trace_dir)])
     assert rc_chat == 0
     assert (tmp_path / "live_rpt" / "report.md").is_file()
     assert list((tmp_path / "live_rpt").glob("*.png"))
@@ -190,4 +191,121 @@ def test_agent_cli_ask_tty_and_plain_framing(
     assert "\033[1;36m◆\033[0m \033[1mTapPulse\033[0m" in cap_tty.out
     assert "[S1]" in cap_tty.err
     assert "stop=final_answer" in cap_tty.err
+
+
+def test_agent_cli_csv_datasource_and_help(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    csv_file = tmp_path / "daily_kpi.csv"
+    csv_file.write_text(
+        "dt,revenue,orders\n2026-11-01,120.5,10\n2026-11-02,150.0,12\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        agent_cli,
+        "load_settings",
+        lambda: Settings(
+            agent=ModelEndpoint("http://localhost/v1", "test-key", "fake-m"),
+            judge=None,
+            judge2=None,
+            enable_thinking=False,
+        ),
+    )
+    fake = FakeLLM(
+        [
+            reply(calls=[call("get_schema", {}, "c1")]),
+            reply(calls=[call("run_sql", {"sql": "SELECT SUM(orders) FROM daily_kpi"}, "c2")]),
+            reply("总订单量为 **22** [S2]。"),
+        ]
+    )
+    monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake)
+    inputs = iter(["/help", "总订单量是多少？", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _p="": next(inputs))
+    monkeypatch.delenv("TAPNOW_FORCE_STYLE", raising=False)
+    rc = agent_cli.main(["--db", str(csv_file), "--trace-dir", str(tmp_path / "csv_trace")])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "daily_kpi.csv" in out
+    assert "/trace" in out
+    assert "**22** [S2]" in out
+
+
+def test_trace_view_three_levels_and_cli_subcommand(
+    db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tapnow_agent.trace_view import render_trace
+
+    trace_dir = tmp_path / "tview"
+    bad_sql = "SELECT COUNT(*) FROM missing_table WHERE created_date = '2026-11-19'"
+    long_sql = (
+        "SELECT COUNT(*) AS raw_cnt, COUNT(DISTINCT task_id) AS dedup_cnt "
+        "FROM generation_tasks WHERE created_date = '2026-11-19' AND model = 'flux-3'"
+    )
+    raw_sql = (
+        "SELECT COUNT(*) FROM generation_tasks "
+        "WHERE created_date='2026-11-19' AND model='flux-3'"
+    )
+    fake = FakeLLM(
+        [
+            reply(calls=[call("run_sql", {"sql": bad_sql}, "c1")]),
+            reply(calls=[call("run_sql", {"sql": raw_sql}, "c2")]),
+            reply("11-19 flux-3 原始行数 452 [S2]。"),
+            reply(calls=[call("run_sql", {"sql": long_sql}, "c3")]),
+            reply("去重后实际为 324 [S3]。"),
+        ]
+    )
+    monkeypatch.setattr(
+        agent_cli,
+        "load_settings",
+        lambda: Settings(
+            agent=ModelEndpoint("http://localhost/v1", "test-key", "fake-m"),
+            judge=None,
+            judge2=None,
+            enable_thinking=False,
+        ),
+    )
+    monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake)
+    inputs = iter(
+        [
+            "11-19 任务量？",
+            "按 task_id 去重呢？",
+            "/trace",
+            "/trace S3",
+            "/trace 1",
+            "/trace full",
+            "/exit",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _p="": next(inputs))
+    monkeypatch.delenv("TAPNOW_FORCE_STYLE", raising=False)
+
+    rc = agent_cli.main(["--db", str(db_path), "--trace-dir", str(trace_dir)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    # L1 shows both turns, error marker on S1, and untruncated SQL across turns
+    assert "Turn #1" in out and "Turn #2" in out
+    assert "llm_calls=5" in out
+    assert "error(unknown_column)" in out
+    assert long_sql in out
+    # L2 step inspector shows full OTel metadata and payload
+    assert "◆ Span 详情 · [S3] run_sql" in out
+    assert "返回载荷 (result)" in out
+    # L3 full mode includes inline output summary
+    assert "out:" in out
+
+    # Offline subcommand `tappulse trace` works directly on saved sessions.jsonl
+    rc_sub = agent_cli.main(["--trace-dir", str(trace_dir), "trace", "S2"])
+    assert rc_sub == 0
+    sub_out = capsys.readouterr().out
+    assert "◆ Span 详情 · [S2] run_sql" in sub_out
+
+    # Empty record guard
+    assert "尚无" in render_trace({"turns": [], "spans": []}, ansi=False)
+
+
 
