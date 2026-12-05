@@ -13,6 +13,7 @@ from tapnow_agent.llm import OpenAIChat
 from tapnow_agent.loop import Agent, TurnResult
 from tapnow_agent.prompts import DEFAULT_PROMPT_VERSION, load_system_prompt
 from tapnow_agent.report import build_report
+from tapnow_agent.state import Step
 from tapnow_agent.tools.catalog import build_registry
 from tapnow_agent.tools.registry import Registry
 from tapnow_agent.trace import write_manifest
@@ -21,22 +22,21 @@ DEFAULT_TRACE_DIR = PROJECT_ROOT / "traces" / "adhoc"
 _ARGS_PREVIEW = 100
 
 
-def _print_steps(agent: Agent, turn_index: int) -> None:
-    for step in agent.state.evidence.values():
-        if step.turn_index != turn_index:
-            continue
-        flag = "cache" if step.cache_hit else ("ok" if step.ok else "error")
-        args = " ".join(step.arguments.split())[:_ARGS_PREVIEW]
-        print(
-            f"  [{step.step_id}] {step.tool} {flag} rows={step.row_count} {args}", file=sys.stderr
-        )
+def _print_step_live(step: Step, duration_ms: int) -> None:
+    flag = "cache" if step.cache_hit else ("ok" if step.ok else "error")
+    args = " ".join(step.arguments.split())[:_ARGS_PREVIEW]
+    print(
+        f"  [{step.step_id}] {step.tool} {flag} rows={step.row_count}"
+        f" ({duration_ms}ms) {args}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def _answer(agent: Agent, text: str) -> TurnResult:
     result = agent.run_turn(text)
-    _print_steps(agent, result.turn_index)
-    print(f"\n{result.final_output}\n")
-    print(f"(stop_reason={result.stop_reason})", file=sys.stderr)
+    print(f"\n{result.final_output}\n", flush=True)
+    print(f"(stop_reason={result.stop_reason})", file=sys.stderr, flush=True)
     return result
 
 
@@ -48,6 +48,7 @@ def _new_agent(llm: OpenAIChat, registry: Registry, prompt: str, trace_dir: Path
         run_version="adhoc",
         prompt_version=DEFAULT_PROMPT_VERSION,
         trace_path=trace_dir / "sessions.jsonl",
+        on_step=_print_step_live,
     )
 
 

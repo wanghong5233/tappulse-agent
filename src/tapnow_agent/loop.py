@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from tapnow_agent.state import (
     CachedCall,
     InMemoryArtifactStore,
     SessionState,
+    Step,
     TurnState,
 )
 from tapnow_agent.tools.registry import TOOL_SCHEMA_VERSION, Registry, ToolResult
@@ -131,6 +133,7 @@ class Agent:
         limits: Limits | None = None,
         permission_gate: PermissionGate | None = None,
         artifact_store: ArtifactStore | None = None,
+        on_step: Callable[[Step, int], None] | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -138,6 +141,7 @@ class Agent:
         self.limits = limits or Limits()
         self.guards = Guards(self.limits)
         self.permissions = permission_gate or PermissionGate()
+        self.on_step = on_step
         self.state = SessionState(
             evidence=artifact_store if artifact_store is not None else InMemoryArtifactStore()
         )
@@ -349,6 +353,9 @@ class Agent:
             if cached is None and (result.ok or not is_perm_denied):
                 turn.seen_fingerprints[verdict.fingerprint] = CachedCall(1, result, step.step_id)
             self.trace.finish_tool(sp, step, result)
+
+        if self.on_step is not None:
+            self.on_step(step, sp.duration_ms or 0)
 
         if post_guard is not None:
             g_name, g_decision, g_reason, g_path = post_guard

@@ -277,3 +277,38 @@ def test_score_and_calibrate_guard_fingerprint_and_holdout_seal(
     cal = json.loads((tmp_path / "vguard" / "calibration.json").read_text(encoding="utf-8"))
     assert cal["split"] == "dev" and cal["rule_vs_judge"]["n"] == 1
 
+    # export-table blocks sealed holdout and exports synthesized Chinese reason column on dev
+    out_csv = tmp_path / "评估结果表.csv"
+    assert (
+        main(
+            [
+                "export-table",
+                "--run-versions",
+                "vguard",
+                "--split",
+                "all",
+                "--out",
+                str(out_csv),
+            ]
+        )
+        == 2
+    )
+    assert (
+        main(
+            [
+                "export-table",
+                "--run-versions",
+                "vguard",
+                "--split",
+                "dev",
+                "--out",
+                str(out_csv),
+            ]
+        )
+        == 0
+    )
+    csv_text = out_csv.read_text(encoding="utf-8-sig")
+    assert "评分理由文本" in csv_text
+    assert "simple_01" in csv_text
+    assert "simple_04" not in csv_text
+

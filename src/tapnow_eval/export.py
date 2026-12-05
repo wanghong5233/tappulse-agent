@@ -97,6 +97,109 @@ def load_scores(path: Path) -> list[TrialScore]:
     return [_load_score(item) for item in payload]
 
 
+DELIVERABLE_COLUMNS = (
+    "trace_id",
+    "run_version",
+    "case_id",
+    "trial",
+    "split",
+    "category",
+    "clarity",
+    "multi_turn",
+    "input",
+    "status",
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "S_w",
+    "S_final",
+    "passed",
+    "gates",
+    "primary_class",
+    "评分理由文本",
+    "D1_reason",
+    "D2_reason",
+    "D3_reason",
+    "D4_reason",
+    "simulated_next_utterance",
+    "tool_calls",
+    "tool_budget",
+    "latency_ms",
+    "input_tokens",
+    "output_tokens",
+)
+
+
+def _synthesize_reason_text(score: TrialScore) -> str:
+    verdict = "通过" if score.passed else "未通过"
+    gate_str = f"，触发门禁={','.join(score.gates)}" if score.gates else ""
+    cls_str = f"，主故障={score.primary_class}" if score.primary_class else ""
+    head = f"[{verdict}] S_w={score.s_w} -> S_final={score.s_final}{gate_str}{cls_str}"
+
+    d1 = score.dims.get("D1")
+    d2 = score.dims.get("D2")
+    d3 = score.dims.get("D3")
+    d4 = score.dims.get("D4")
+
+    d2_extra = ""
+    if score.judges.a and score.judges.a.claims:
+        first_claim = score.judges.a.claims[0]
+        d2_extra = (
+            f"（JudgeA[{first_claim.severity}/{first_claim.type}]: {first_claim.reason}）"
+        )
+
+    d3_extra = ""
+    if score.judges.b:
+        behaviors = ",".join(f"T{t.turn}:{t.behavior}" for t in score.judges.b.turns)
+        if behaviors:
+            d3_extra = f"（行为={behaviors}）"
+
+    parts = [
+        head,
+        f"[D1={d1.score if d1 else ''}] {d1.reason if d1 else ''}",
+        f"[D2={d2.score if d2 else ''}] {d2.reason if d2 else ''}{d2_extra}",
+        f"[D3={d3.score if d3 else ''}] {d3.reason if d3 else ''}{d3_extra}",
+        f"[D4={d4.score if d4 else ''}] {d4.reason if d4 else ''}",
+    ]
+    return " ｜ ".join(parts)
+
+
+def write_deliverable_csv(
+    runs: Sequence[tuple[str, Sequence[TrialScore], Mapping[str, dict[str, Any]]]],
+    path: Path,
+) -> int:
+    """Export submission-ready `评估结果表.csv` with synthesized Chinese reason column."""
+    rows: list[dict[str, Any]] = []
+    for run_version, scores, records_by_trace_id in runs:
+        for score in scores:
+            base = score.to_row()
+            record = records_by_trace_id.get(score.trace_id) or {}
+            next_utt = (
+                score.judges.c.next_user_utterance
+                if score.judges.c is not None
+                else ""
+            )
+            rows.append(
+                {
+                    **base,
+                    "run_version": run_version,
+                    "input": _user_inputs(record),
+                    "评分理由文本": _synthesize_reason_text(score),
+                    "simulated_next_utterance": next_utt,
+                }
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding=_CSV_ENCODING, newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=list(DELIVERABLE_COLUMNS), extrasaction="ignore"
+        )
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: _csv_cell(row.get(key)) for key in DELIVERABLE_COLUMNS})
+    return len(rows)
+
+
 def write_scores_csv(
     scores: Sequence[TrialScore],
     records_by_trace_id: Mapping[str, dict[str, Any]],

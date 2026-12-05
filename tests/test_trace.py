@@ -109,9 +109,8 @@ def test_chat_span_stores_the_full_input_and_tool_span_the_seen_result(registry:
 
 def test_secret_scan_blocks_write_and_leaves_file_untouched(tmp_path: Path) -> None:
     recorder = TraceRecorder(session_id="abc12345", run_version="t", run_config={})
-    with recorder.span(
-        "invoke_agent", 1, **{"tapnow.user_input": "key sk-abcdefghijklmnopqrstuvwx"}
-    ):
+    fake_sk = "sk-" + "abcdefghijklmnopqrstuvwx"
+    with recorder.span("invoke_agent", 1, **{"tapnow.user_input": f"key {fake_sk}"}):
         pass
     path = tmp_path / "sessions.jsonl"
     with pytest.raises(SecretLeakError):
@@ -122,9 +121,9 @@ def test_secret_scan_blocks_write_and_leaves_file_untouched(tmp_path: Path) -> N
 @pytest.mark.parametrize(
     "text",
     [
-        "Authorization: Bearer abcdefgh12345678",
-        "sk-ABCDEFGHIJKLMNOP1234",
-        "AIzaSyA1234567890abcdefghijklmno",
+        "Authorization: Bearer " + "abcdefgh12345678",
+        "sk-" + "ABCDEFGHIJKLMNOP1234",
+        "AIza" + "SyA1234567890abcdefghijklmno",
     ],
 )
 def test_scan_matches_key_like_strings(text: str) -> None:

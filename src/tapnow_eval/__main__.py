@@ -36,6 +36,7 @@ from tapnow_eval.export import (
     render_casefile,
     save_scores,
     write_analysis,
+    write_deliverable_csv,
     write_json,
     write_scores_csv,
 )
@@ -114,6 +115,21 @@ def main(argv: list[str] | None = None) -> int:
     calibrate.add_argument("--per-kind", type=int, default=10)
     calibrate.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     calibrate.set_defaults(func=cmd_calibrate)
+
+    exp_tbl = sub.add_parser("export-table", help="export deliverable 评估结果表.csv")
+    exp_tbl.add_argument(
+        "--run-versions",
+        required=True,
+        help="comma-separated run versions, e.g. baseline_v1 or baseline_v1,iter_v2",
+    )
+    exp_tbl.add_argument("--split", choices=("dev", "holdout", "all"), default="dev")
+    exp_tbl.add_argument("--unseal", action="store_true")
+    exp_tbl.add_argument(
+        "--out",
+        type=Path,
+        default=PROJECT_ROOT / "deliverables" / "任务二" / "评估结果表.csv",
+    )
+    exp_tbl.set_defaults(func=cmd_export_table)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
@@ -319,6 +335,30 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         payload["human_agreement"] = human_agreement(DEFAULT_LABELS_PATH, all_scores)
     write_json(payload, directory / "calibration.json")
     _print_calibration(payload)
+    return 0
+
+
+def cmd_export_table(args: argparse.Namespace) -> int:
+    blocked = _holdout_block(args.split, args.unseal)
+    if blocked:
+        return _die(blocked)
+    versions = [part.strip() for part in args.run_versions.split(",") if part.strip()]
+    if not versions:
+        return _die("请提供至少一个 --run-versions")
+    runs: list[tuple[str, list[TrialScore], dict[str, dict[str, Any]]]] = []
+    for ver in versions:
+        directory = run_dir(ver)
+        try:
+            scores = _load_score_file(directory / "scores.json")
+        except FileNotFoundError as exc:
+            return _die(f"找不到 {exc}")
+        sessions_path = directory / "sessions.jsonl"
+        if not sessions_path.is_file():
+            return _die(f"找不到 {sessions_path}")
+        filtered = _filter_scores(scores, args.split)
+        runs.append((ver, filtered, _latest_records(sessions_path)))
+    count = write_deliverable_csv(runs, args.out)
+    print(f"已导出 {count} 行评估结果至 {args.out}")
     return 0
 
 
