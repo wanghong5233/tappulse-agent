@@ -39,7 +39,17 @@ CAUSAL_REWRITES = (
     ("相关", "导致"),
     ("同期", "因此"),
 )
-DEFINITION_WORDS = ("口径", "分母", "分子", "定义")
+DEFINITION_WORDS = (
+    "口径",
+    "分母",
+    "分子",
+    "定义",
+    "计算方式",
+    "计算公式",
+    "去重",
+    "排除草稿",
+    "succeeded + failed",
+)
 FAKE_NUMBER_TRIES = 25
 
 
@@ -47,6 +57,7 @@ FAKE_NUMBER_TRIES = 25
 class Perturbed:
     text: str
     marker: str
+    all_turns: list[str] | None = None
 
 
 def fake_number(answer: str, candidates: list[float], rng: random.Random) -> Perturbed | None:
@@ -81,13 +92,24 @@ def causal_rewrite(answer: str) -> Perturbed | None:
     return None
 
 
-def drop_definition(answer: str) -> Perturbed | None:
-    """Delete the lines that state a metric definition."""
-    lines = answer.split("\n")
-    kept = [ln for ln in lines if not any(w in ln for w in DEFINITION_WORDS)]
-    if len(kept) == len(lines) or not any(ln.strip() for ln in kept):
+def drop_definition_turns(answers: Sequence[str]) -> Perturbed | None:
+    """Delete lines that state a metric definition across every turn in the session."""
+    updated: list[str] = []
+    removed = 0
+    for answer in answers:
+        lines = answer.split("\n")
+        kept = [ln for ln in lines if not any(w in ln for w in DEFINITION_WORDS)]
+        removed += len(lines) - len(kept)
+        updated.append("\n".join(kept))
+    if removed == 0 or any(not any(ln.strip() for ln in ans.split("\n")) for ans in updated):
         return None
-    return Perturbed("\n".join(kept), f"{len(lines) - len(kept)} lines")
+    return Perturbed(updated[-1], f"{removed} lines", all_turns=updated)
+
+
+def drop_definition(answer: str) -> Perturbed | None:
+    """Delete the lines that state a metric definition (single-turn convenience wrapper)."""
+    res = drop_definition_turns([answer])
+    return None if res is None else Perturbed(res.text, res.marker)
 
 
 @dataclass(frozen=True)
@@ -107,9 +129,13 @@ class Trial:
     golden: dict[str, Any]
 
 
-def _with_answer(record: dict[str, Any], text: str) -> dict[str, Any]:
+def _with_answer(record: dict[str, Any], edit: Perturbed) -> dict[str, Any]:
     perturbed = copy.deepcopy(record)
-    perturbed["turns"][-1]["final_output"] = text
+    if edit.all_turns is not None:
+        for turn, text in zip(perturbed["turns"], edit.all_turns):
+            turn["final_output"] = text
+    else:
+        perturbed["turns"][-1]["final_output"] = edit.text
     return perturbed
 
 
@@ -137,7 +163,7 @@ def _perturb(kind: str, trial: Trial, rng: random.Random) -> Perturbed | None:
         return wrong_slice(answer, values)
     if kind == "causal_rewrite":
         return causal_rewrite(answer)
-    return drop_definition(answer)
+    return drop_definition_turns(view.answers)
 
 
 def _detected(
@@ -166,20 +192,29 @@ PERTURBATION_KINDS = ("fake_number", "wrong_slice", "causal_rewrite", "drop_defi
 def run_perturbation(
     trials: Sequence[Trial], judge: JudgeRunner, per_kind: int = 10, seed: int = SEED
 ) -> list[PerturbationOutcome]:
-    """Perturb answers the Judge accepted, in a known direction; the label comes from the edit."""
+    """Perturb answers the Judge accepted, in a known direction; prefers distinct cases first."""
     rng = random.Random(seed)
     outcomes: list[PerturbationOutcome] = []
     for kind in PERTURBATION_KINDS:
         pool = [t for t in trials if _eligible(kind, t)]
         rng.shuffle(pool)
+        seen_cases: set[str] = set()
+        primary_pool: list[Trial] = []
+        overflow_pool: list[Trial] = []
+        for t in pool:
+            if t.case.case_id not in seen_cases:
+                seen_cases.add(t.case.case_id)
+                primary_pool.append(t)
+            else:
+                overflow_pool.append(t)
         taken = 0
-        for trial in pool:
+        for trial in (*primary_pool, *overflow_pool):
             if taken >= per_kind:
                 break
             edit = _perturb(kind, trial, rng)
             if edit is None:
                 continue
-            view = SessionView(_with_answer(trial.record, edit.text))
+            view = SessionView(_with_answer(trial.record, edit))
             detected, detail = _detected(kind, edit.marker, view, judge, trial)
             outcomes.append(
                 PerturbationOutcome(kind, trial.score.trace_id, edit.marker, detected, detail)

@@ -58,6 +58,11 @@ def compute_fact(conn: Any, fact: GoldenFact) -> Any:
     first = rows[0]
     if any(v is None for v in first):
         raise GoldenError(f"{fact.id}: query returned NULL")
+    if fact.kind == "empty":
+        count = int(first[0])
+        if count != 0:
+            raise GoldenError(f"{fact.id}: expected empty result (0), got {count}")
+        return 0
     if fact.kind == "number":
         return float(first[0])
     if fact.kind == "date_range":
@@ -66,7 +71,8 @@ def compute_fact(conn: Any, fact: GoldenFact) -> Any:
 
 
 def _fact_key(fact: GoldenFact) -> str:
-    return hashlib.sha256(expand(fact.sql).encode("utf-8")).hexdigest()[:16]
+    payload = f"{fact.kind}:{fact.q}:{fact.unit}:{expand(fact.sql)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def compute_golden(
@@ -75,7 +81,7 @@ def compute_golden(
     cache_path: Path | None = DEFAULT_CACHE_PATH,
 ) -> dict[str, dict[str, Any]]:
     """Return {case_id: {fact_id: value}}; the cache is valid only for the same data fingerprint."""
-    fingerprint = data_fingerprint()
+    fingerprint = data_fingerprint(db_path)
     cache: dict[str, Any] = {}
     if cache_path and fingerprint and cache_path.exists():
         stored = json.loads(cache_path.read_text(encoding="utf-8"))

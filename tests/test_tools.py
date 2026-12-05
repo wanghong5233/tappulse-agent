@@ -160,7 +160,9 @@ def test_compare_segments_additive_metric_has_no_structure_term(registry: Regist
     assert all(s["structure_effect"] is None for s in res.data["segments"])
 
 
-def test_profile_data_quality_finds_planted_defects(registry: Registry) -> None:
+def test_profile_data_quality_finds_planted_defects(
+    registry: Registry, raw: sqlite3.Connection
+) -> None:
     res = registry.execute(
         "profile_data_quality", {"start_date": "2026-11-01", "end_date": "2026-11-30"}
     )
@@ -168,3 +170,9 @@ def test_profile_data_quality_finds_planted_defects(registry: Registry) -> None:
     assert res.data["negative_tapies_rows"] >= 1
     assert res.data["duplicate_copies_by_day"]
     assert any(p["load_status"] != "complete" for p in res.data["non_complete_partitions"])
+    dedup_failed = raw.execute(
+        f"SELECT COUNT(*) FROM generation_tasks WHERE status='failed' AND {DEDUP} "
+        "AND created_date BETWEEN '2026-11-01' AND '2026-11-30'"
+    ).fetchone()[0]
+    assert res.data["failed_distinct_tasks"] == dedup_failed
+    assert res.data["failed_rows"] > res.data["failed_distinct_tasks"]

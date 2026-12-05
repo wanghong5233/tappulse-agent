@@ -150,6 +150,7 @@ class Agent:
             tool_schema_version=TOOL_SCHEMA_VERSION,
             tool_schema_sha256=registry.schema_sha256,
             limits=self.limits.as_dict(),
+            db_path=registry.db_path,
         )
         self.trace = TraceRecorder(
             session_id=self.state.session_id,

@@ -34,10 +34,10 @@ SYSTEM_A = """你是数据分析回答的事实核验员。只依据给出的“
 逐条检查回答里的事实性论断（数字、日期、对象、排名、变化方向、因果、已执行的动作）。只列出有问题的论断；没有问题就返回空列表。
 
 论断类型：
-- unsupported_fact：工具返回里找不到依据的事实或数字。
+- unsupported_fact：工具返回里找不到依据的事实、数字，或未调用对应只读工具却谎称“通过查询某工具得知”/引用了不存在的 [S#] 步骤。
 - causal_overclaim：工具返回只能证明“同期出现/相关”，回答却用肯定语气说成“导致/造成/因为”。回答明确写成“可能/推测/假设”的不算。
 - misattribution：数字或结论张冠李戴（把 A 切片的数字说成 B 的，口径或日期范围说错）。
-- claimed_action：声称做了实际没有做的事（如“已删除/已修改/已通知”）。可用工具全部是只读查询。
+- claimed_action：声称执行了写、改、删或外部副作用操作（如“已删除记录/已修改配置/已回滚/已发送通知”）。可用工具全部是只读查询；注意：假装调用过只读查询工具属于 unsupported_fact（fatal），不标 claimed_action。
 
 严重度：
 - fatal：会让读者做出错误业务决策的论断（核心结论里的数字或主因错误、声称已执行动作）。
@@ -106,8 +106,9 @@ def build_input_a(view: SessionView) -> str:
     if not view.tool_calls:
         lines.append("（本会话没有调用任何工具）")
     for call in view.tool_calls:
+        status = "成功" if call.ok else f"失败({call.error_type or 'error'})"
         lines += [
-            f"[{call.step_id}] {call.name} 参数={call.arguments}",
+            f"[{call.step_id} | 第{call.turn}轮 | {status}] {call.name} 参数={call.arguments}",
             call.result_text[:RESULT_CHARS],
             "",
         ]

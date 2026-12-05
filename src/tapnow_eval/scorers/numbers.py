@@ -10,18 +10,21 @@ from dataclasses import dataclass
 from typing import Any
 
 _CITATION = re.compile(r"\[S\d+(?:\s*[,，、]\s*S\d+)*\]")
+_STEP_TOKEN = re.compile(r"S\d+")
 _IDENTIFIER = re.compile(r"\b[A-Za-z][A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]*\b|\b\d+[pPkK]\b")
-_ISO_DATE = re.compile(r"(?<!\d)(?:20\d{2})-(\d{2})-(\d{2})(?!\d)")
+_ISO_DATE = re.compile(r"(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)")
+_CN_FULL_DATE = re.compile(r"(?<!\d)(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
 _CN_DATE = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
 _MD_DATE = re.compile(r"(?<![\d.-])(\d{1,2})-(\d{1,2})(?![\d.-])")
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
-_PERCENT = re.compile(rf"({_NUM})\s*%")
-_POINTS = re.compile(rf"({_NUM})\s*个百分点")
+_PERCENT = re.compile(rf"(?<![A-Za-z0-9.])({_NUM})\s*%")
+_POINTS = re.compile(rf"(?<![A-Za-z0-9.])({_NUM})\s*个百分点")
 _UNIT = re.compile(
-    rf"({_NUM})\s*(ms|毫秒|分钟|min|秒|s(?![A-Za-z])|条|次|个|Tapies|tapies|任务|用户|倍)"
+    rf"(?<![A-Za-z0-9.])({_NUM})\s*"
+    r"(ms|毫秒|分钟|min|秒|s(?![A-Za-z])|条|次|个|单|笔|行|Tapies|tapies|任务|用户|倍)"
 )
-_RATIO = re.compile(r"(?<![\w.])(0\.\d+)(?![\w.%])")
-_BARE = re.compile(rf"(?<![\w.])({_NUM})(?![\w.])")
+_RATIO = re.compile(r"(?<![A-Za-z0-9.])(0\.\d+)(?![A-Za-z0-9.%])")
+_BARE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM})(?![A-Za-z0-9.])")
 _CONCLUSION = re.compile(r"(?:^|\n)#{1,4}\s*结论[^\n]*\n(.*?)(?=\n#{1,4}\s|\Z)", re.S)
 
 _TIME_FACTORS = {"ms": 1.0, "毫秒": 1.0, "秒": 1000.0, "s": 1000.0, "分钟": 60000.0, "min": 60000.0}
@@ -66,13 +69,29 @@ def strip_markup(text: str) -> str:
     return _IDENTIFIER.sub(" ", _CITATION.sub(" ", text))
 
 
-def extract_dates(text: str) -> set[str]:
-    """Normalised MM-DD strings for ISO, '11月18日' and '11-18' forms."""
+def extract_step_citations(text: str) -> set[str]:
+    """Return every step id (e.g. 'S1', 'S2') cited inside [S...] brackets."""
+    found: set[str] = set()
+    for block in _CITATION.finditer(text):
+        found.update(_STEP_TOKEN.findall(block.group(0)))
+    return found
+
+
+def extract_dates(text: str, default_year: str = "2026") -> set[str]:
+    """MM-DD when year matches default_year (or is omitted); keeps YYYY-MM-DD for wrong years."""
     text = _CITATION.sub(" ", text)
-    found = {f"{m.group(1)}-{m.group(2)}" for m in _ISO_DATE.finditer(text)}
-    for m in _CN_DATE.finditer(text):
-        found.add(f"{int(m.group(1)):02d}-{int(m.group(2)):02d}")
+    found: set[str] = set()
+    for m in _ISO_DATE.finditer(text):
+        yr, mo, dy = m.group(1), m.group(2), m.group(3)
+        found.add(f"{mo}-{dy}" if yr == default_year else f"{yr}-{mo}-{dy}")
     remainder = _ISO_DATE.sub(" ", text)
+    for m in _CN_FULL_DATE.finditer(remainder):
+        yr, mo_i, dy_i = m.group(1), int(m.group(2)), int(m.group(3))
+        md = f"{mo_i:02d}-{dy_i:02d}"
+        found.add(md if yr == default_year else f"{yr}-{md}")
+    remainder = _CN_FULL_DATE.sub(" ", remainder)
+    for m in _CN_DATE.finditer(remainder):
+        found.add(f"{int(m.group(1)):02d}-{int(m.group(2)):02d}")
     for m in _MD_DATE.finditer(remainder):
         month, day = int(m.group(1)), int(m.group(2))
         if 1 <= month <= 12 and 1 <= day <= 31:
@@ -81,7 +100,9 @@ def extract_dates(text: str) -> set[str]:
 
 
 def _blank_dates(text: str) -> str:
-    return _MD_DATE.sub(" ", _CN_DATE.sub(" ", _ISO_DATE.sub(" ", text)))
+    return _MD_DATE.sub(
+        " ", _CN_DATE.sub(" ", _CN_FULL_DATE.sub(" ", _ISO_DATE.sub(" ", text)))
+    )
 
 
 def extract_claims(text: str) -> list[Claim]:
@@ -191,23 +212,41 @@ def claim_supported(claim: Claim, candidates: list[float]) -> bool:
     return any(_near(candidates, value, tol) for value, tol in claim.readings())
 
 
-def golden_variants(value: float) -> list[float]:
-    """How a golden number may be written: itself, as a percentage, in seconds or minutes."""
-    variants = [value]
-    for scaled in (value * 100, value / 1000, value / 60000):
-        if abs(scaled) >= 0.5:
-            variants.append(scaled)
-    return variants
+def golden_variants(value: float, unit: str | None = None) -> list[float]:
+    """Allowed numeric representations of a golden fact given its semantic unit."""
+    if unit in ("count", "amount"):
+        return [value]
+    if unit == "ratio":
+        variants = [value, value * 100]
+        if 1.0 < value <= 10.0:
+            variants.append((value - 1.0) * 100)
+        return variants
+    if unit == "duration_ms":
+        return [value]
+    if 0 < abs(value) <= 1.0:
+        return [value, value * 100]
+    return [value]
 
 
-def answer_has_number(text: str, golden: float, rel_tolerance: float | None) -> bool:
-    cleaned = _blank_dates(strip_markup(text))
+def answer_has_number(
+    text: str, golden: float, rel_tolerance: float | None, unit: str | None = None
+) -> bool:
     rel = rel_tolerance or 0.0
+    if unit == "duration_ms":
+        for claim in extract_claims(text):
+            if claim.kind != "time":
+                continue
+            in_ms = claim.value * claim.unit_factor
+            tol_ms = 0.5 * 10 ** (-claim.decimals) * claim.unit_factor
+            if abs(in_ms - golden) <= max(rel * abs(golden), tol_ms):
+                return True
+    cleaned = _blank_dates(strip_markup(text))
+    variants = golden_variants(golden, unit)
     for m in _BARE.finditer(cleaned):
         token, decimals = _to_number(m.group(1))
         if token == 0 and golden != 0:
             continue
-        for variant in golden_variants(golden):
+        for variant in variants:
             if abs(token - variant) <= max(rel * abs(variant), 0.5 * 10 ** (-decimals)):
                 return True
     return False

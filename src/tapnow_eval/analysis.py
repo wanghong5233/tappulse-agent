@@ -67,11 +67,17 @@ def scored(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def case_table(df: pd.DataFrame) -> pd.DataFrame:
-    """One row per case: mean/std of S_final, pass counts, pass@k, pass^k, majority pass."""
+    """One row per case: mean/std of S_final, pass counts, pass@k, pass^k, majority pass.
+
+    Planned trial count per case is tracked from `df` (including judge_error trials) so a
+    missing trial never silently lowers the denominator for majority pass or pass^k.
+    """
+    planned_by_case = df.groupby("case_id").size().to_dict() if len(df) else {}
     rows = []
     for case_id, group in scored(df).groupby("case_id"):
         passes = int(group["passed"].astype(bool).sum())
         n = len(group)
+        planned = int(planned_by_case.get(case_id, n))
         first = group.iloc[0]
         rows.append(
             {
@@ -81,12 +87,13 @@ def case_table(df: pd.DataFrame) -> pd.DataFrame:
                 "clarity": first["clarity"],
                 "multi_turn": first["multi_turn"],
                 "n_trials": n,
+                "planned_trials": planned,
                 "s_final_mean": group["S_final"].mean(),
                 "s_final_std": group["S_final"].std(ddof=0),
                 "passes": passes,
                 "pass_at_k": passes >= 1,
-                "pass_pow_k": passes == n,
-                "case_pass": passes * 2 > n,
+                "pass_pow_k": n == planned and passes == planned,
+                "case_pass": passes * 2 > planned,
             }
         )
     return pd.DataFrame(rows)

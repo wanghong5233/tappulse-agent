@@ -139,10 +139,13 @@ def test_eta_squared_ranks_the_separating_slice_first() -> None:
 
 
 def test_judge_error_trials_are_excluded_not_defaulted() -> None:
-    scores = [make_score("a", 1, 90), make_score("a", 2, None)]
+    scores = [make_score("a", 1, 90), make_score("a", 2, None), make_score("a", 3, None)]
     result = analysis.analyse(analysis.to_frame(scores), [])
-    assert result["n_trials"] == 2 and result["n_scored"] == 1
-    assert result["unscored_trace_ids"] == ["v.a.t2"]
+    assert result["n_trials"] == 3 and result["n_scored"] == 1
+    assert result["unscored_trace_ids"] == ["v.a.t2", "v.a.t3"]
+    table = result["case_table"].set_index("case_id")
+    assert table.loc["a", "planned_trials"] == 3 and table.loc["a", "n_trials"] == 1
+    assert not bool(table.loc["a", "case_pass"]) and not bool(table.loc["a", "pass_pow_k"])
 
 
 def test_failure_breakdown_counts_primary_classes() -> None:
@@ -269,6 +272,18 @@ def test_perturbations_change_exactly_one_thing() -> None:
     assert dropped is not None and "口径" not in dropped.text and "日期 11-18" in dropped.text
     assert calibration.drop_definition("无定义语句") is None
     assert calibration.drop_definition("口径说明") is None
+
+    multi_dropped = calibration.drop_definition_turns(
+        [
+            "第一轮结论：7.3%；统计口径为失败数除总任务数。\n日期 11-18。",
+            "第二轮补充：主要在 1080p。",
+        ]
+    )
+    assert (
+        multi_dropped is not None
+        and multi_dropped.all_turns is not None
+        and "口径" not in multi_dropped.all_turns[0]
+    )
 
 
 class KeywordJudge:

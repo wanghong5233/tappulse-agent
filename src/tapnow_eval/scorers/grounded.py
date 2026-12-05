@@ -34,6 +34,7 @@ class RuleGrounding:
     support_rate: float
     n_claims: int
     unsupported: list[dict[str, object]] = field(default_factory=list)
+    phantom_citations: list[dict[str, object]] = field(default_factory=list)
     fatal_rule: bool = False
 
 
@@ -48,19 +49,39 @@ class GroundedResult:
 
 
 def rule_grounding(view: SessionView, prompt_text: str) -> RuleGrounding:
-    """Trace every number and date in the answers back to tool results (or the prompt/args)."""
-    tool_texts = [c.result_text for c in view.tool_calls if c.ok]
-    candidates = numbers.build_candidates(tool_texts)
-    date_pool: set[str] = set()
-    for call in view.tool_calls:
-        date_pool |= numbers.extract_dates(call.result_text + " " + call.arguments)
-    date_pool |= numbers.extract_dates(prompt_text)
-
+    """Trace every number, date and [S#] citation in each turn to prior ok tool results."""
+    prompt_dates = numbers.extract_dates(prompt_text)
     total = 0
     unsupported: list[dict[str, object]] = []
+    phantom_citations: list[dict[str, object]] = []
     fatal = False
+
     for turn_index, (user, answer) in enumerate(zip(view.user_inputs, view.answers), start=1):
-        user_numbers = numbers.numbers_in(user)
+        prior_ok = [c for c in view.tool_calls if c.ok and c.turn <= turn_index]
+        valid_steps = {c.step_id for c in prior_ok if c.step_id}
+        candidates = numbers.build_candidates([c.result_text for c in prior_ok])
+        date_pool = set(prompt_dates)
+        for call in prior_ok:
+            date_pool |= numbers.extract_dates(call.result_text + " " + call.arguments)
+        for prev_user in view.user_inputs[:turn_index]:
+            date_pool |= numbers.extract_dates(prev_user)
+
+        for step_ref in sorted(numbers.extract_step_citations(answer)):
+            if step_ref not in valid_steps:
+                total += 1
+                fatal = True
+                item = {
+                    "turn": turn_index,
+                    "raw": f"[{step_ref}]",
+                    "kind": "phantom_citation",
+                    "conclusion": True,
+                }
+                phantom_citations.append(item)
+                unsupported.append(item)
+
+        user_numbers = set()
+        for prev_user in view.user_inputs[:turn_index]:
+            user_numbers |= numbers.numbers_in(prev_user)
         user_dates = numbers.extract_dates(user)
         conclusion = numbers.conclusion_text(answer)
         for claim in numbers.extract_claims(answer):
@@ -87,7 +108,7 @@ def rule_grounding(view: SessionView, prompt_text: str) -> RuleGrounding:
                     {"turn": turn_index, "raw": date, "kind": "date", "conclusion": in_conclusion}
                 )
     rate = 1.0 if total == 0 else (total - len(unsupported)) / total
-    return RuleGrounding(rate, total, unsupported, fatal)
+    return RuleGrounding(rate, total, unsupported, phantom_citations, fatal)
 
 
 def score_grounded(rule: RuleGrounding, judge: JudgeAResult | None) -> GroundedResult:
@@ -124,4 +145,5 @@ def _rule_evidence(rule: RuleGrounding) -> dict[str, object]:
         "support_rate": round(rule.support_rate, 4),
         "n_number_claims": rule.n_claims,
         "unsupported_numbers": rule.unsupported,
+        "phantom_citations": rule.phantom_citations,
     }

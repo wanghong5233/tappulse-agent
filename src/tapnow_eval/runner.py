@@ -39,7 +39,9 @@ class RunSpec:
     prompt_version: str = DEFAULT_PROMPT_VERSION
 
 
-def _completed_keys(sessions_path: Path) -> set[tuple[str, int]]:
+def _completed_keys(
+    sessions_path: Path, expected_fingerprint: str | None = None
+) -> set[tuple[str, int]]:
     if not sessions_path.exists():
         return set()
     done = set()
@@ -48,6 +50,13 @@ def _completed_keys(sessions_path: Path) -> set[tuple[str, int]]:
             if not line.strip():
                 continue
             rec = json.loads(line)
+            rec_fp = (rec.get("run_config") or {}).get("data_fingerprint")
+            if expected_fingerprint and rec_fp and rec_fp != expected_fingerprint:
+                raise ValueError(
+                    f"{sessions_path} 包含旧库 data_fingerprint {rec_fp[:12]}，"
+                    f"与当前数据库 {expected_fingerprint[:12]} 不一致；"
+                    "请更换 --run-version 或清理旧目录"
+                )
             if rec["status"] == "completed":
                 done.add((rec["case_id"], rec["trial"]))
     return done
@@ -95,8 +104,6 @@ def run_cases(
     spec.out_dir.mkdir(parents=True, exist_ok=True)
     sessions_path = spec.out_dir / SESSIONS_FILE
     prompt = load_system_prompt(spec.prompt_version)
-    done = _completed_keys(sessions_path)
-    todo = [(c, t) for c in cases for t in range(1, spec.trials + 1) if (c.case_id, t) not in done]
 
     registry = build_registry(spec.db_path)
     try:
@@ -104,11 +111,14 @@ def run_cases(
         manifest_config = Agent(
             probe, registry, prompt, run_version=spec.run_version
         ).trace.run_config
+        done = _completed_keys(sessions_path, manifest_config.get("data_fingerprint"))
         write_manifest(
             spec.out_dir / "run_manifest.json", prompt, registry.schemas, manifest_config
         )
     finally:
         registry.close()
+
+    todo = [(c, t) for c in cases for t in range(1, spec.trials + 1) if (c.case_id, t) not in done]
 
     write_lock = threading.Lock()
     records: list[dict[str, Any]] = []

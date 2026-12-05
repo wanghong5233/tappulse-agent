@@ -67,3 +67,20 @@ def test_resume_skips_completed_and_reruns_crashed(db_path: Path, tmp_path: Path
     assert len(scores) == 1 and scores[0].status == "completed"
     assert scores[0].s_w is None and scores[0].judge_errors == []
     assert scores[0].dims["D1"].score == 100
+
+
+def test_runner_refuses_to_mix_different_db_fingerprints(db_path: Path, tmp_path: Path) -> None:
+    import pytest
+
+    spec = RunSpec("rt_fp", tmp_path, trials=1, workers=1, db_path=db_path)
+    case = two_turn_case("a")
+    stale = {
+        "trace_id": "rt_fp.a.t1",
+        "case_id": "a",
+        "trial": 1,
+        "status": "completed",
+        "run_config": {"data_fingerprint": "0000000000000000"},
+    }
+    (tmp_path / "sessions.jsonl").write_text(json.dumps(stale) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="data_fingerprint"):
+        run_cases([case], spec, good_llm)

@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tapnow_agent.config import AS_OF_DATE, PROJECT_ROOT
+from tapnow_agent.config import AS_OF_DATE, DEFAULT_DB_PATH, PROJECT_ROOT
 
 if TYPE_CHECKING:
     from tapnow_agent.llm import LLMError, LLMResponse
@@ -92,9 +92,17 @@ def code_version() -> tuple[str, bool | None]:
     return head, None if status is None else bool(status)
 
 
-def data_fingerprint() -> str | None:
-    path = PROJECT_ROOT / "data" / "tappulse.fingerprint"
-    return path.read_text(encoding="utf-8").strip() if path.exists() else None
+def data_fingerprint(db_path: Path = DEFAULT_DB_PATH) -> str | None:
+    if db_path == DEFAULT_DB_PATH:
+        path = PROJECT_ROOT / "data" / "tappulse.fingerprint"
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+    sidecar = db_path.with_suffix(".fingerprint")
+    if sidecar.exists():
+        return sidecar.read_text(encoding="utf-8").strip()
+    if db_path.is_file():
+        return sha256(db_path.read_bytes()).hexdigest()
+    return None
 
 
 def sha256_text(text: str) -> str:
@@ -109,6 +117,7 @@ def build_run_config(
     tool_schema_version: str,
     tool_schema_sha256: str,
     limits: dict[str, int],
+    db_path: Path = DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
     commit, dirty = code_version()
     return {
@@ -120,7 +129,7 @@ def build_run_config(
         "code_version": commit,
         "code_dirty": dirty,
         "as_of_date": AS_OF_DATE,
-        "data_fingerprint": data_fingerprint(),
+        "data_fingerprint": data_fingerprint(db_path),
         "limits": limits,
     }
 

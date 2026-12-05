@@ -90,6 +90,16 @@ def profile_data_quality(ctx: ToolContext, p: ProfileDataQualityParams) -> ToolO
         """,
         span,
     )[0]
+    failed_dedup = ctx.query(
+        """
+        SELECT COUNT(*) AS failed,
+          SUM(CASE WHEN error_code IS NULL THEN 1 ELSE 0 END) AS null_code
+        FROM generation_tasks
+        WHERE rowid IN (SELECT MIN(rowid) FROM generation_tasks GROUP BY task_id)
+          AND status = 'failed' AND created_date BETWEEN ? AND ?
+        """,
+        span,
+    )[0]
     coverage = ctx.query(
         """
         SELECT task_type, COUNT(*) AS rows_n,
@@ -118,6 +128,10 @@ def profile_data_quality(ctx: ToolContext, p: ProfileDataQualityParams) -> ToolO
         "missing_rate_by_column": missing,
         "failed_rows": failed["failed"],
         "failed_with_null_error_code_rate": _rate(failed["null_code"], failed["failed"]),
+        "failed_distinct_tasks": failed_dedup["failed"],
+        "failed_distinct_null_error_code_rate": _rate(
+            failed_dedup["null_code"], failed_dedup["failed"]
+        ),
         "style_tag_coverage_by_task_type": [
             {
                 "task_type": r["task_type"],

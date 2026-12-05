@@ -13,6 +13,7 @@ from typing import Any
 from tapnow_agent.config import DEFAULT_DB_PATH, PROJECT_ROOT, load_settings
 from tapnow_agent.llm import OpenAIChat
 from tapnow_agent.report import build_report
+from tapnow_agent.trace import data_fingerprint
 from tapnow_eval import analysis
 from tapnow_eval.aggregate import TrialScore, read_sessions, score_run
 from tapnow_eval.calibration import (
@@ -75,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     score.add_argument("--judge", choices=("primary", "secondary", "none"), default="primary")
     score.add_argument("--workers", type=int, default=4)
     score.add_argument("--trial", type=int, default=None, help="only score a single trial number")
+    score.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     score.set_defaults(func=cmd_score)
 
     analyze = sub.add_parser("analyze", help="stratified analysis of one run")
@@ -105,9 +107,12 @@ def main(argv: list[str] | None = None) -> int:
 
     calibrate = sub.add_parser("calibrate", help="judge reliability checks")
     calibrate.add_argument("--run-version", required=True)
+    calibrate.add_argument("--split", choices=("dev", "all"), default="dev")
+    calibrate.add_argument("--unseal", action="store_true")
     calibrate.add_argument("--perturb", action="store_true")
     calibrate.add_argument("--sample-labels", action="store_true")
     calibrate.add_argument("--per-kind", type=int, default=10)
+    calibrate.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     calibrate.set_defaults(func=cmd_calibrate)
 
     args = parser.parse_args(argv)
@@ -154,6 +159,9 @@ def cmd_score(args: argparse.Namespace) -> int:
     prompt = manifest.get("system_prompt")
     if not isinstance(prompt, str):
         return _die("run_manifest.json 缺少 system_prompt")
+    fp_err = _verify_run_fingerprint(sessions_path, manifest, args.db)
+    if fp_err:
+        return _die(fp_err)
 
     judge: JudgeRunner | None = None
     if args.judge == "none":
@@ -166,7 +174,11 @@ def cmd_score(args: argparse.Namespace) -> int:
         if args.judge == "primary":
             endpoint = settings.judge
             label = "JUDGE"
-            json_name, csv_name = "scores.json", "scores.csv"
+            if args.trial is not None:
+                json_name = f"scores_trial{args.trial}.json"
+                csv_name = f"scores_trial{args.trial}.csv"
+            else:
+                json_name, csv_name = "scores.json", "scores.csv"
             log_path = directory / "judge_calls.jsonl"
         else:
             endpoint = settings.judge2
@@ -178,7 +190,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         judge = JudgeRunner(OpenAIChat(endpoint, temperature=0.0), log_path)
 
     cases = {case.case_id: case for case in load_cases()}
-    golden = compute_golden(list(cases.values()))
+    golden = compute_golden(list(cases.values()), db_path=args.db)
     scores = score_run(
         sessions_path, cases, golden, prompt, judge, workers=args.workers, trial=args.trial
     )
@@ -270,19 +282,26 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_calibrate(args: argparse.Namespace) -> int:
+    blocked = _holdout_block(args.split, args.unseal)
+    if blocked:
+        return _die(blocked)
     directory = run_dir(args.run_version)
     try:
-        scores = _load_score_file(directory / "scores.json")
+        all_scores = _load_score_file(directory / "scores.json")
     except FileNotFoundError as exc:
         return _die(f"找不到 {exc}")
-    payload: dict[str, Any] = {"rule_vs_judge": rule_vs_judge(scores)}
+    scores = _filter_scores(all_scores, args.split)
+    if not scores:
+        return _die(f"{args.split} 下没有评分，无法校准")
+    payload: dict[str, Any] = {"split": args.split, "rule_vs_judge": rule_vs_judge(scores)}
     agreement = None
     secondary_path = directory / "scores_secondary.json"
     if secondary_path.is_file():
-        agreement = judge_agreement(scores, load_scores(secondary_path))
+        sec_scores = _filter_scores(load_scores(secondary_path), args.split)
+        agreement = judge_agreement(scores, sec_scores)
         payload["judge_agreement"] = agreement
     if args.perturb:
-        perturbed = _perturb(directory, scores, args.per_kind)
+        perturbed = _perturb(directory, scores, args.per_kind, args.db)
         if isinstance(perturbed, int):
             return perturbed
         rates, outcomes = perturbed
@@ -297,14 +316,52 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
             return _die(f"标注文件已有人工标注，拒绝覆盖：{exc}")
         payload["label_sample"] = sample_ids
     if read_labels(DEFAULT_LABELS_PATH):
-        payload["human_agreement"] = human_agreement(DEFAULT_LABELS_PATH, scores)
+        payload["human_agreement"] = human_agreement(DEFAULT_LABELS_PATH, all_scores)
     write_json(payload, directory / "calibration.json")
     _print_calibration(payload)
     return 0
 
 
+def _verify_run_fingerprint(
+    sessions_path: Path, manifest: dict[str, Any], db_path: Path
+) -> str | None:
+    records = read_sessions(sessions_path)
+    session_fps = {
+        fp
+        for rec in records
+        for fp in ((rec.get("run_config") or {}).get("data_fingerprint"),)
+        if isinstance(fp, str) and fp
+    }
+    if len(session_fps) > 1:
+        return f"{sessions_path} 内混有多个不同的数据指纹：{sorted(x[:12] for x in session_fps)}"
+    manifest_fp = (manifest.get("run_config") or {}).get("data_fingerprint")
+    if (
+        isinstance(manifest_fp, str)
+        and manifest_fp
+        and session_fps
+        and session_fps != {manifest_fp}
+    ):
+        only = next(iter(session_fps))
+        return f"sessions.jsonl 指纹 {only[:12]} 与 run_manifest {manifest_fp[:12]} 不一致"
+    current_fp = data_fingerprint(db_path)
+    if not current_fp:
+        return None
+    if isinstance(manifest_fp, str) and manifest_fp and manifest_fp != current_fp:
+        return (
+            f"数据指纹不匹配：run_manifest 为 {manifest_fp[:12]}，"
+            f"当前数据库为 {current_fp[:12]}；拒绝跨库混评"
+        )
+    if session_fps and session_fps != {current_fp}:
+        only = next(iter(session_fps))
+        return (
+            f"数据指纹不匹配：sessions.jsonl 为 {only[:12]}，"
+            f"当前数据库为 {current_fp[:12]}；拒绝跨库混评"
+        )
+    return None
+
+
 def _perturb(
-    directory: Path, scores: list[TrialScore], per_kind: int
+    directory: Path, scores: list[TrialScore], per_kind: int, db_path: Path = DEFAULT_DB_PATH
 ) -> tuple[dict[str, Any], list[Any]] | int:
     try:
         settings = load_settings()
@@ -315,6 +372,13 @@ def _perturb(
     sessions_path = directory / "sessions.jsonl"
     if not sessions_path.is_file():
         return _die(f"找不到 {sessions_path}")
+    manifest_path = directory / "run_manifest.json"
+    manifest = (
+        json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    )
+    fp_err = _verify_run_fingerprint(sessions_path, manifest, db_path)
+    if fp_err:
+        return _die(fp_err)
     by_trace = _latest_records(sessions_path)
     missing = [score.trace_id for score in scores if score.trace_id not in by_trace]
     if missing:
@@ -323,7 +387,7 @@ def _perturb(
     unknown = [score.case_id for score in scores if score.case_id not in cases]
     if unknown:
         return _die(f"未知用例：{unknown[0]}")
-    golden = compute_golden(list(cases.values()))
+    golden = compute_golden(list(cases.values()), db_path=db_path)
     trials = [
         Trial(by_trace[score.trace_id], score, cases[score.case_id], golden[score.case_id])
         for score in scores

@@ -24,7 +24,7 @@ def _unrecovered_errors(view: SessionView) -> list[ToolCallView]:
 
 def score_path(view: SessionView, case: EvalCase) -> DimScore:
     calls = view.executed_calls
-    used = {c.name for c in calls}
+    used = {c.name for c in calls if c.ok}
     groups = case.required_tools
     coverage = 1.0 if not groups else sum(1 for g in groups if used & set(g)) / len(groups)
     forbidden = [c.name for c in calls if c.name in case.forbidden_tools]

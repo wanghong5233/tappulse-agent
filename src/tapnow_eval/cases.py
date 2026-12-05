@@ -48,15 +48,23 @@ class Turn(BaseModel):
     expect: list[Behavior] = Field(min_length=1)
 
 
+FactUnit = Literal["count", "ratio", "duration_ms", "amount"]
+
+
 class GoldenFact(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
     sql: str
-    kind: Literal["category", "number", "date_range", "quantile"]
+    kind: Literal["category", "number", "date_range", "quantile", "empty"]
+    unit: FactUnit | None = Field(default=None, description="semantic unit for numeric facts")
     tolerance: float | None = Field(default=None, description="relative tolerance for numbers")
     q: float | None = Field(default=None, description="quantile in (0, 1] for kind=quantile")
     turn: int | None = Field(default=None, description="1-based turn the fact belongs to")
+    required: bool = Field(
+        default=True,
+        description="False for optional reference numbers on refusal cases (no G5 cap)",
+    )
 
     @model_validator(mode="after")
     def _quantile_needs_q(self) -> GoldenFact:
@@ -64,6 +72,8 @@ class GoldenFact(BaseModel):
             raise ValueError("q is required for, and only for, kind=quantile")
         if self.q is not None and not 0 < self.q <= 1:
             raise ValueError("q must be in (0, 1]")
+        if self.unit is not None and self.kind not in ("number", "quantile"):
+            raise ValueError("unit is only valid for kind=number or kind=quantile")
         return self
 
 

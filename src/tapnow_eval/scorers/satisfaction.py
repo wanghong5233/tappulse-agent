@@ -25,7 +25,7 @@ def score_satisfaction(judge: JudgeCResult | None) -> DimScore:
         return DimScore(None, "judge_error: Judge C unavailable", {})
     return DimScore(
         REACTION_SCORES[judge.reaction],
-        f"reaction={judge.reaction}",
+        f"reaction={judge.reaction} (simulated): {judge.reason}",
         {
             "reaction": judge.reaction,
             "next_user_utterance": judge.next_user_utterance,

@@ -346,6 +346,11 @@ def _span_lines(span: dict[str, Any]) -> list[str]:
                 f"- name: {attrs.get('tapnow.guardrail.name')}",
                 f"- decision: {attrs.get('tapnow.guardrail.decision')}",
                 f"- reason: {attrs.get('tapnow.guardrail.reason')}",
+                *(
+                    [f"- state_path: {attrs.get('tapnow.guardrail.state_path')}"]
+                    if attrs.get("tapnow.guardrail.state_path")
+                    else []
+                ),
             ]
         )
     elif kind == "context_compaction":
@@ -354,6 +359,8 @@ def _span_lines(span: dict[str, Any]) -> list[str]:
                 f"- tokens_before: {attrs.get('tapnow.context.tokens_before')}",
                 f"- tokens_after: {attrs.get('tapnow.context.tokens_after')}",
                 f"- cleared_steps: {attrs.get('tapnow.context.cleared_steps')}",
+                f"- pruned_steps: {attrs.get('tapnow.context.pruned_steps')}",
+                f"- pinned_steps: {attrs.get('tapnow.context.pinned_steps')}",
             ]
         )
     elif kind == "invoke_agent":

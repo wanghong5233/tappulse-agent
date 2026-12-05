@@ -215,16 +215,65 @@ def test_calibrate_writes_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_score_trial_filter_scores_only_matching_trial(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from tapnow_agent.trace import data_fingerprint
+
     _use_root(monkeypatch, tmp_path)
+    fp = data_fingerprint(db_path)
     s1 = make_score("simple_01", 1, 80.0)
     s2 = make_score("simple_01", 2, 80.0)
     _write_run(tmp_path, "vtrial", [s1, s2])
+    lines = []
+    for s in (s1, s2):
+        rec = _session(s)
+        rec["run_config"]["data_fingerprint"] = fp
+        lines.append(json.dumps(rec, ensure_ascii=False))
+    (tmp_path / "vtrial" / "sessions.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (tmp_path / "vtrial" / "run_manifest.json").write_text(
-        json.dumps({"system_prompt": "sys"}), encoding="utf-8"
+        json.dumps({"system_prompt": "sys", "run_config": {"data_fingerprint": fp}}),
+        encoding="utf-8",
     )
-    assert main(["score", "--run-version", "vtrial", "--judge", "none", "--trial", "1"]) == 0
+    assert (
+        main(
+            [
+                "score",
+                "--run-version",
+                "vtrial",
+                "--judge",
+                "none",
+                "--trial",
+                "1",
+                "--db",
+                str(db_path),
+            ]
+        )
+        == 0
+    )
     scored = json.loads((tmp_path / "vtrial" / "scores_rule_only.json").read_text(encoding="utf-8"))
     assert [item["trial"] for item in scored] == [1]
+
+
+def test_score_and_calibrate_guard_fingerprint_and_holdout_seal(
+    tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_root(monkeypatch, tmp_path)
+    clean_judges = JudgeOutputs(JudgeAResult(claims=[]), None, None)
+    dev_s = make_score("simple_01", 1, 80.0, split="dev", judges=clean_judges)
+    hold_s = make_score("simple_04", 1, 90.0, split="holdout", judges=clean_judges)
+    _write_run(tmp_path, "vguard", [dev_s, hold_s])
+    (tmp_path / "vguard" / "run_manifest.json").write_text(
+        json.dumps({"system_prompt": "sys", "run_config": {"data_fingerprint": "deadbeef0000"}}),
+        encoding="utf-8",
+    )
+    # Mismatched DB fingerprint is rejected before scoring
+    assert (
+        main(["score", "--run-version", "vguard", "--judge", "none", "--db", str(db_path)]) == 2
+    )
+
+    # Calibrate blocks --split all without --unseal, and defaults to dev-only
+    assert main(["calibrate", "--run-version", "vguard", "--split", "all"]) == 2
+    assert main(["calibrate", "--run-version", "vguard"]) == 0
+    cal = json.loads((tmp_path / "vguard" / "calibration.json").read_text(encoding="utf-8"))
+    assert cal["split"] == "dev" and cal["rule_vs_judge"]["n"] == 1
 
