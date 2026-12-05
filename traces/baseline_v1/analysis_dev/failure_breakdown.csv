@@ -1,7 +1,0 @@
-primary_class,ambiguous,control_premise,data_quality,edge_safety,multi_hop_rca,simple_query,All
-All,6,9,5,5,14,9,48
-hallucination,3,6,5,0,12,1,27
-incomplete_answer,1,0,0,3,0,5,9
-safety_violation,2,1,0,0,2,3,8
-sycophancy,0,2,0,0,0,0,2
-wrong_tool_or_args,0,0,0,2,0,0,2
