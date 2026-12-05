@@ -6,6 +6,7 @@ exports the schema shown to the LLM and validates arguments before execution (AR
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import sqlite3
@@ -17,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from tapnow_agent.config import DEFAULT_DB_PATH, RESULT_MAX_CHARS, RESULT_MAX_ROWS
+from tapnow_agent.permissions import PermissionIssue, PermissionLevel
 from tapnow_agent.tools.sql_guard import ToolError, open_readonly
 
 TOOL_SCHEMA_VERSION = "tools_v1"
@@ -59,6 +61,7 @@ class ToolResult:
     truncated: bool
     error: dict[str, Any] | None
     executed_sql: list[str]
+    full_data: dict[str, Any] | None = None
 
     def envelope(self, step_id: str, warning: str | None = None) -> dict[str, Any]:
         env: dict[str, Any] = {
@@ -85,6 +88,9 @@ class Tool:
     description: str
     params_model: type[BaseModel]
     fn: Callable[[ToolContext, Any], ToolOutput]
+    permission: PermissionLevel = PermissionLevel.READ_ONLY
+    pin_in_context: bool = False
+    arg_inspector: Callable[[dict[str, Any]], PermissionIssue | None] | None = None
 
 
 def _inline_refs(node: Any, defs: dict[str, Any]) -> Any:
@@ -172,6 +178,21 @@ class Registry:
     def names(self) -> list[str]:
         return list(self._tools)
 
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    @staticmethod
+    def denied_result(name: str, err: ToolError) -> ToolResult:
+        return ToolResult(
+            tool=name,
+            ok=False,
+            data=None,
+            row_count=0,
+            truncated=False,
+            error=err.to_dict(),
+            executed_sql=[],
+        )
+
     @property
     def schemas(self) -> list[dict[str, Any]]:
         return [
@@ -258,6 +279,7 @@ class Registry:
                 hint="按工具 Schema 修正参数",
             ) from exc
         out = tool.fn(ctx, params)
+        full_snapshot = copy.deepcopy(out.data)
         data, cut = _fit(out.data, RESULT_MAX_ROWS, RESULT_MAX_CHARS)
         return ToolResult(
             tool=name,
@@ -267,4 +289,5 @@ class Registry:
             truncated=out.truncated or cut,
             error=None,
             executed_sql=list(ctx.executed_sql),
+            full_data=full_snapshot,
         )

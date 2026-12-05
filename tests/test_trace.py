@@ -120,12 +120,44 @@ def test_secret_scan_blocks_write_and_leaves_file_untouched(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "text", ["Authorization: Bearer abcdefgh12345678", "sk-ABCDEFGHIJKLMNOP1234"]
+    "text",
+    [
+        "Authorization: Bearer abcdefgh12345678",
+        "sk-ABCDEFGHIJKLMNOP1234",
+        "AIzaSyA1234567890abcdefghijklmno",
+    ],
 )
 def test_scan_matches_key_like_strings(text: str) -> None:
     with pytest.raises(SecretLeakError):
         scan_for_secrets(text)
     scan_for_secrets("normal text with sk-short and no bearer token")
+
+
+def test_scan_catches_active_env_api_key_without_standard_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "dashscope_custom_secret_987654")
+    with pytest.raises(SecretLeakError):
+        scan_for_secrets("leaked dashscope_custom_secret_987654 in trace")
+
+
+def test_metrics_separate_executed_tool_calls_from_cache_hits(registry: Registry) -> None:
+    same_sql = {"sql": "SELECT COUNT(*) FROM users"}
+    llm = FakeLLM(
+        [
+            reply(calls=[call("run_sql", same_sql, "c1")]),
+            reply(calls=[call("run_sql", same_sql, "c2")]),
+            reply("共 9000 [S1]"),
+        ]
+    )
+    agent = Agent(llm, registry, "系统提示", run_version="t", case_id="c02", trial=1)
+    with agent:
+        agent.run_turn("查用户数")
+    assert agent.record is not None
+    assert agent.record["metrics"]["tool_calls"] == 1
+    assert agent.record["metrics"]["cache_hits"] == 1
+    assert agent.record["turns"][0]["metrics"]["tool_calls"] == 1
+    assert agent.record["turns"][0]["metrics"]["cache_hits"] == 1
 
 
 def test_manifest_contains_prompt_schemas_and_config(registry: Registry, tmp_path: Path) -> None:

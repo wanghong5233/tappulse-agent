@@ -41,6 +41,10 @@ def test_registry_exposes_six_flat_schemas(registry: Registry) -> None:
         assert "$ref" not in blob and "$defs" not in blob
         assert spec["function"]["description"]
         assert spec["function"]["parameters"]["type"] == "object"
+    by_name = {s["function"]["name"]: s["function"]["parameters"] for s in registry.schemas}
+    cmp_f = json.dumps(by_name["compare_segments"]["properties"]["filters"], ensure_ascii=False)
+    ts_f = json.dumps(by_name["metric_timeseries"]["properties"]["filters"], ensure_ascii=False)
+    assert "(null)" in cmp_f and "(null)" in ts_f
     assert len(registry.schema_sha256) == 64
 
 

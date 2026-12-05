@@ -14,6 +14,7 @@ from tapnow_agent.config import (
     DATA_START,
     DEFAULT_DB_PATH,
 )
+from tapnow_agent.permissions import PermissionIssue, PermissionLevel
 from tapnow_agent.tools.analytics import (
     CompareSegmentsParams,
     MetricTimeseriesParams,
@@ -23,7 +24,7 @@ from tapnow_agent.tools.analytics import (
 from tapnow_agent.tools.quality import ProfileDataQualityParams, profile_data_quality
 from tapnow_agent.tools.registry import Registry, Tool, ToolContext, ToolOutput
 from tapnow_agent.tools.semantic import lookup_metric as lookup_metric_rows
-from tapnow_agent.tools.sql_guard import run_select
+from tapnow_agent.tools.sql_guard import READ_ONLY_HINT, detect_write_keyword, run_select
 
 _TABLES = ("generation_tasks", "users", "model_pricing", "change_log", "partition_status")
 _ENUM_COLUMNS = (
@@ -143,6 +144,16 @@ def run_sql(ctx: ToolContext, p: RunSqlParams) -> ToolOutput:
     return ToolOutput(data=data, row_count=len(rows), truncated=result.truncated)
 
 
+def _inspect_sql_args(args: dict[str, Any]) -> PermissionIssue | None:
+    sql = args.get("sql")
+    if not isinstance(sql, str):
+        return None
+    blocked = detect_write_keyword(sql)
+    if blocked is None:
+        return None
+    return PermissionIssue("sql_readonly", f"不允许 {blocked} 操作", READ_ONLY_HINT)
+
+
 TOOLS: list[Tool] = [
     Tool(
         "get_schema",
@@ -151,6 +162,8 @@ TOOLS: list[Tool] = [
         "何时不该调用：本会话已调用且结果仍在上下文中。",
         _Empty,
         get_schema,
+        permission=PermissionLevel.READ_ONLY,
+        pin_in_context=True,
     ),
     Tool(
         "lookup_metric",
@@ -159,6 +172,8 @@ TOOLS: list[Tool] = [
         "何时不该调用：用户已给出精确口径。",
         LookupMetricParams,
         lookup_metric,
+        permission=PermissionLevel.READ_ONLY,
+        pin_in_context=True,
     ),
     Tool(
         "run_sql",
@@ -168,6 +183,8 @@ TOOLS: list[Tool] = [
         "何时不该调用：metric_timeseries / compare_segments 能完成的时序与切分对比；任何写操作。",
         RunSqlParams,
         run_sql,
+        permission=PermissionLevel.READ_ONLY,
+        arg_inspector=_inspect_sql_args,
     ),
     Tool(
         "metric_timeseries",

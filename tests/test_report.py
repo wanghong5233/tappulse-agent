@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from fakes import FakeLLM, call, reply
+from tapnow_agent import cli as agent_cli
+from tapnow_agent.config import ModelEndpoint, Settings
 from tapnow_agent.loop import Agent
 from tapnow_agent.report import build_report, contribution_bars, timeseries_series
 from tapnow_agent.tools.catalog import build_registry
@@ -96,3 +98,40 @@ def test_report_links_charts_and_plots_tool_numbers(db_path: Path, tmp_path: Pat
     assert "[S1]" in text
     assert "| --- |" in text
     assert series_data["days"][0]["date"] in text
+
+
+def test_agent_cli_report_subcommand_and_chat_slash_report(
+    db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_dir = tmp_path / "traces"
+    inputs = iter(["11 月失败率怎么变了？", f"/report {tmp_path / 'live_rpt'}", "/exit"])
+    fake_llm = FakeLLM(
+        [
+            reply(calls=[call("metric_timeseries", _TIMESERIES, "c1")]),
+            reply("结论见 [S1]。"),
+        ]
+    )
+    monkeypatch.setattr(
+        agent_cli,
+        "load_settings",
+        lambda: Settings(
+            agent=ModelEndpoint("http://localhost/v1", "test-key", "fake-m"),
+            judge=None,
+            judge2=None,
+            enable_thinking=False,
+        ),
+    )
+    monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake_llm)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    rc_chat = agent_cli.main(["--db", str(db_path), "--trace-dir", str(trace_dir), "chat"])
+    assert rc_chat == 0
+    assert (tmp_path / "live_rpt" / "report.md").is_file()
+    assert list((tmp_path / "live_rpt").glob("*.png"))
+
+    sub_out = tmp_path / "sub_rpt"
+    rc_rep = agent_cli.main(
+        ["--db", str(db_path), "--trace-dir", str(trace_dir), "report", "--out", str(sub_out)]
+    )
+    assert rc_rep == 0
+    assert (sub_out / "report.md").is_file()

@@ -99,20 +99,31 @@ def _strip_leading_comments(sql: str) -> str:
             return text
 
 
+def detect_write_keyword(sql: str) -> str | None:
+    """Return the uppercase write/admin keyword if the statement starts with one."""
+    text = _strip_leading_comments(sql).rstrip().rstrip(";").rstrip()
+    if not text:
+        return None
+    first = re.match(r"[A-Za-z]+", text)
+    keyword = first.group(0).lower() if first else ""
+    return keyword.upper() if keyword in _WRITE_KEYWORDS else None
+
+
 def precheck(sql: str) -> str:
     """Early, clear errors for obvious misuse. Returns the statement without trailing semicolons."""
     text = _strip_leading_comments(sql).rstrip().rstrip(";").rstrip()
     if not text:
         raise ToolError("invalid_args", "SQL 为空", retryable=True, hint="提供一条 SELECT 语句")
-    first = re.match(r"[A-Za-z]+", text)
-    keyword = first.group(0).lower() if first else ""
-    if keyword in _WRITE_KEYWORDS:
+    blocked = detect_write_keyword(sql)
+    if blocked is not None:
         raise ToolError(
             "permission_denied",
-            f"不允许 {keyword.upper()} 操作",
+            f"不允许 {blocked} 操作",
             retryable=False,
             hint=READ_ONLY_HINT,
         )
+    first = re.match(r"[A-Za-z]+", text)
+    keyword = first.group(0).lower() if first else ""
     if keyword not in {"select", "with"}:
         raise ToolError(
             "sql_syntax",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -12,15 +13,22 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tapnow_agent.config import AS_OF_DATE, PROJECT_ROOT
+
+if TYPE_CHECKING:
+    from tapnow_agent.llm import LLMError, LLMResponse
+    from tapnow_agent.state import Step
+    from tapnow_agent.tools.registry import ToolResult
 
 SCHEMA_VERSION = "1.0"
 _SECRET_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"AIza[A-Za-z0-9_-]{20,}"),
     re.compile(r"Bearer\s+[A-Za-z0-9._-]{8,}"),
 )
+_ENV_KEY_VARS = ("LLM_API_KEY", "JUDGE_API_KEY", "JUDGE2_API_KEY")
 
 
 class SecretLeakError(RuntimeError):
@@ -53,6 +61,10 @@ def scan_for_secrets(serialized: str) -> None:
     for pattern in _SECRET_PATTERNS:
         if pattern.search(serialized):
             raise SecretLeakError(f"trace contains a secret-like string ({pattern.pattern})")
+    for env_var in _ENV_KEY_VARS:
+        secret = os.getenv(env_var, "").strip()
+        if len(secret) >= 12 and secret in serialized:
+            raise SecretLeakError(f"trace contains active secret from {env_var}")
 
 
 def _git(*args: str) -> str | None:
@@ -188,6 +200,153 @@ class TraceRecorder:
         with self.span(kind, turn_index, parent, **attributes):
             pass
 
+    @contextmanager
+    def invoke_turn(
+        self, turn_index: int, *, agent_name: str, session_id: str, user_input: str
+    ) -> Iterator[Span]:
+        with self.span(
+            "invoke_agent",
+            turn_index,
+            **{
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.agent.name": agent_name,
+                "gen_ai.conversation.id": session_id,
+                "tapnow.turn_index": turn_index,
+                "tapnow.user_input": user_input,
+            },
+        ) as root:
+            yield root
+
+    @staticmethod
+    def finish_turn(root: Span, final_output: str, stop_reason: str) -> None:
+        root.attributes["tapnow.final_output"] = final_output
+        root.attributes["tapnow.stop_reason"] = stop_reason
+
+    @contextmanager
+    def chat_call(
+        self,
+        turn_index: int,
+        parent: Span,
+        *,
+        request_params: dict[str, Any],
+        messages: list[dict[str, Any]],
+        forced: bool,
+    ) -> Iterator[Span]:
+        with self.span(
+            "chat",
+            turn_index,
+            parent,
+            **{
+                "gen_ai.operation.name": "chat",
+                "gen_ai.request.model": request_params.get("model"),
+                "gen_ai.request.temperature": request_params.get("temperature"),
+                "gen_ai.request.seed": request_params.get("seed"),
+                "gen_ai.input.messages": messages,
+                "tapnow.forced_finalize": forced,
+            },
+        ) as sp:
+            yield sp
+
+    @staticmethod
+    def finish_chat(sp: Span, resp: LLMResponse) -> None:
+        sp.attributes.update(
+            {
+                "gen_ai.response.model": resp.model,
+                "gen_ai.response.id": resp.response_id,
+                "gen_ai.response.finish_reasons": [resp.finish_reason],
+                "gen_ai.usage.input_tokens": resp.usage.input_tokens,
+                "gen_ai.usage.output_tokens": resp.usage.output_tokens,
+                "gen_ai.output.messages": [resp.assistant_message()],
+                "tapnow.llm.retries": resp.retries,
+            }
+        )
+        if resp.usage.cached_tokens is not None:
+            sp.attributes["tapnow.usage.cached_tokens"] = resp.usage.cached_tokens
+        if resp.reasoning:
+            sp.attributes["tapnow.reasoning"] = resp.reasoning
+
+    @staticmethod
+    def fail_chat(sp: Span, exc: LLMError) -> None:
+        sp.attributes["error.type"] = exc.error_type
+        sp.attributes["error.message"] = str(exc)
+        sp.attributes["tapnow.llm.retries"] = exc.retries
+
+    @contextmanager
+    def tool_call(
+        self, turn_index: int, parent: Span, *, name: str, call_id: str, arguments: str
+    ) -> Iterator[Span]:
+        with self.span(
+            "execute_tool",
+            turn_index,
+            parent,
+            **{
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": name,
+                "gen_ai.tool.call.id": call_id,
+                "gen_ai.tool.call.arguments": arguments,
+            },
+        ) as sp:
+            yield sp
+
+    @staticmethod
+    def finish_tool(sp: Span, step: Step, result: ToolResult) -> None:
+        sp.attributes.update(
+            {
+                "gen_ai.tool.call.result": step.result_text,
+                "tapnow.step_id": step.step_id,
+                "tapnow.tool.ok": result.ok,
+                "tapnow.tool.retryable": result.error["retryable"] if result.error else None,
+                "tapnow.tool.truncated": result.truncated,
+                "tapnow.tool.row_count": result.row_count,
+                "tapnow.tool.executed_sql": result.executed_sql,
+                "tapnow.tool.cache_hit": step.cache_hit,
+                "tapnow.tool.pinned": step.pinned,
+            }
+        )
+        if result.error:
+            sp.attributes["error.type"] = result.error["type"]
+
+    def record_guardrail(
+        self,
+        turn_index: int,
+        parent: Span | None,
+        *,
+        name: str | None,
+        decision: str,
+        reason: str,
+        state_path: tuple[str, ...] | None = None,
+    ) -> None:
+        attrs: dict[str, Any] = {
+            "tapnow.guardrail.name": name,
+            "tapnow.guardrail.decision": decision,
+            "tapnow.guardrail.reason": reason,
+        }
+        if state_path is not None:
+            attrs["tapnow.guardrail.state_path"] = list(state_path)
+        self.event("guardrail", turn_index, parent, **attrs)
+
+    def record_compaction(
+        self,
+        turn_index: int,
+        parent: Span | None,
+        *,
+        tokens_before: int,
+        tokens_after: int,
+        cleared_steps: list[str],
+        pruned_steps: list[str] | None = None,
+        pinned_steps: list[str] | None = None,
+    ) -> None:
+        attrs: dict[str, Any] = {
+            "tapnow.context.tokens_before": tokens_before,
+            "tapnow.context.tokens_after": tokens_after,
+            "tapnow.context.cleared_steps": cleared_steps,
+        }
+        if pruned_steps:
+            attrs["tapnow.context.pruned_steps"] = pruned_steps
+        if pinned_steps:
+            attrs["tapnow.context.pinned_steps"] = pinned_steps
+        self.event("context_compaction", turn_index, parent, **attrs)
+
     def _turn_summaries(self) -> list[dict[str, Any]]:
         turns = []
         for root in sorted(
@@ -196,6 +355,8 @@ class TraceRecorder:
             mine = [s for s in self.spans if s.turn_index == root.turn_index]
             chats = [s for s in mine if s.kind == "chat"]
             tools = [s for s in mine if s.kind == "execute_tool"]
+            executed = [s for s in tools if not s.attributes.get("tapnow.tool.cache_hit")]
+            cache_hits = len(tools) - len(executed)
             attrs = root.attributes
             turns.append(
                 {
@@ -204,9 +365,10 @@ class TraceRecorder:
                     "final_output": attrs.get("tapnow.final_output"),
                     "stop_reason": attrs.get("tapnow.stop_reason"),
                     "metrics": {
-                        "tool_calls": len(tools),
+                        "tool_calls": len(executed),
+                        "cache_hits": cache_hits,
                         "tool_errors": sum(
-                            1 for s in tools if not s.attributes.get("tapnow.tool.ok")
+                            1 for s in executed if not s.attributes.get("tapnow.tool.ok")
                         ),
                         "llm_calls": len(chats),
                         "latency_ms": root.duration_ms,
@@ -224,7 +386,14 @@ class TraceRecorder:
     def session_record(self, status: str, error: dict[str, str] | None) -> dict[str, Any]:
         turns = self._turn_summaries()
         guards = [s for s in self.spans if s.kind == "guardrail"]
-        sum_keys = ("tool_calls", "tool_errors", "latency_ms", "input_tokens", "output_tokens")
+        sum_keys = (
+            "tool_calls",
+            "cache_hits",
+            "tool_errors",
+            "latency_ms",
+            "input_tokens",
+            "output_tokens",
+        )
         totals = {key: sum(t["metrics"][key] for t in turns) for key in sum_keys}
         return {
             "schema_version": SCHEMA_VERSION,
@@ -244,6 +413,7 @@ class TraceRecorder:
             "metrics": {
                 "turns": len(turns),
                 "tool_calls": totals["tool_calls"],
+                "cache_hits": totals["cache_hits"],
                 "tool_errors": totals["tool_errors"],
                 "guardrail_blocks": sum(
                     1 for s in guards if s.attributes.get("tapnow.guardrail.decision") != "warn"

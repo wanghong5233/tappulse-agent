@@ -61,7 +61,9 @@ class Filters(BaseModel):
     resolution: str | None = None
     trigger_source: str | None = None
     canvas_mode: str | None = None
-    error_code: str | None = None
+    error_code: str | None = Field(
+        default=None, description='错误码；传 "(null)" 可匹配 error_code 为空的记录'
+    )
     status: str | None = None
     is_draft: str | None = Field(default=None, description='"0" or "1"')
     plan: str | None = None
@@ -94,7 +96,10 @@ class MetricTimeseriesParams(_DateRange):
     metric: MetricKey = Field(description="指标键，见 lookup_metric")
     start_date: str = Field(description="起始日期 YYYY-MM-DD（含）")
     end_date: str = Field(description="结束日期 YYYY-MM-DD（含）")
-    filters: Filters | None = Field(default=None, description="等值过滤，可选")
+    filters: Filters | None = Field(
+        default=None,
+        description='等值过滤（可选）；某列为空时传 "(null)"，如 {"error_code": "(null)"}',
+    )
 
     _v = field_validator("start_date", "end_date")(validate_date)
 
@@ -111,7 +116,10 @@ class CompareSegmentsParams(_DateRange):
     baseline_start: str = Field(description="基线窗口起始日期（含）")
     baseline_end: str = Field(description="基线窗口结束日期（含）")
     dimension: DimensionKey = Field(description="按哪个维度拆分，一次只拆一个")
-    filters: Filters | None = Field(default=None, description="在已选切片内继续下钻，可选")
+    filters: Filters | None = Field(
+        default=None,
+        description='在已选切片内继续下钻（可选）；空值用 "(null)"，如 {"error_code": "(null)"}',
+    )
 
     _v = field_validator("target_start", "target_end", "baseline_start", "baseline_end")(
         validate_date

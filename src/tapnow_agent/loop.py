@@ -16,7 +16,14 @@ from tapnow_agent.config import (
     TURN_TOKEN_BUDGET,
 )
 from tapnow_agent.llm import ChatClient, LLMError, LLMResponse, ToolCall
-from tapnow_agent.state import CachedCall, SessionState, TurnState
+from tapnow_agent.permissions import PermissionDecision, PermissionGate
+from tapnow_agent.state import (
+    ArtifactStore,
+    CachedCall,
+    InMemoryArtifactStore,
+    SessionState,
+    TurnState,
+)
 from tapnow_agent.tools.registry import TOOL_SCHEMA_VERSION, Registry, ToolResult
 from tapnow_agent.trace import Span, TraceRecorder, build_run_config
 
@@ -34,6 +41,7 @@ STOP_REASON_TEXT = {
     "token_budget": "本轮 token 预算已用尽",
     "repeat_loop_abort": "检测到重复调用同一工具和参数",
     "error_abort": "工具连续出错",
+    "permission_abort": "检测到重复越权请求，执行层已强制阻断",
 }
 
 
@@ -121,13 +129,18 @@ class Agent:
         trial: int | None = None,
         input_source: str = "interactive",
         limits: Limits | None = None,
+        permission_gate: PermissionGate | None = None,
+        artifact_store: ArtifactStore | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
         self.system_prompt = system_prompt
         self.limits = limits or Limits()
         self.guards = Guards(self.limits)
-        self.state = SessionState()
+        self.permissions = permission_gate or PermissionGate()
+        self.state = SessionState(
+            evidence=artifact_store if artifact_store is not None else InMemoryArtifactStore()
+        )
         self.trace_path = trace_path
         self._tool_schemas = registry.schemas
         run_config = build_run_config(
@@ -157,6 +170,13 @@ class Agent:
             self._crash = {"type": type(exc).__name__, "message": str(exc)}
         self.close()
 
+    def snapshot_record(self) -> dict[str, Any]:
+        """Non-destructive snapshot of the session trace for mid-session `/report` export."""
+        if self.record is not None:
+            return self.record
+        status = "crashed" if self._crash else "completed"
+        return self.trace.session_record(status, self._crash)
+
     def close(self) -> dict[str, Any]:
         """Write the session record once; status is crashed if a turn raised."""
         if self.record is not None:
@@ -171,21 +191,15 @@ class Agent:
     def run_turn(self, user_text: str) -> TurnResult:
         turn = self.state.begin_turn(user_text)
         try:
-            with self.trace.span(
-                "invoke_agent",
+            with self.trace.invoke_turn(
                 turn.turn_index,
-                **{
-                    "gen_ai.operation.name": "invoke_agent",
-                    "gen_ai.agent.name": AGENT_NAME,
-                    "gen_ai.conversation.id": self.state.session_id,
-                    "tapnow.turn_index": turn.turn_index,
-                    "tapnow.user_input": user_text,
-                },
+                agent_name=AGENT_NAME,
+                session_id=self.state.session_id,
+                user_input=user_text,
             ) as root:
                 final, reason = self._drive(turn, root)
                 turn.stop_reason = reason
-                root.attributes["tapnow.final_output"] = final
-                root.attributes["tapnow.stop_reason"] = reason
+                self.trace.finish_turn(root, final, reason)
         except BaseException as exc:
             self._crash = {"type": type(exc).__name__, "message": str(exc)}
             raise
@@ -203,117 +217,149 @@ class Agent:
             for i, call in enumerate(resp.tool_calls):
                 verdict = self.guards.before_call(call, turn)
                 if verdict.abort_reason:
-                    self._guard_event(turn, root, verdict.guard, "abort", verdict.abort_reason)
+                    self.trace.record_guardrail(
+                        turn.turn_index,
+                        root,
+                        name=verdict.guard,
+                        decision="abort",
+                        reason=verdict.abort_reason,
+                    )
                     self.state.skip_calls(turn.turn_index, resp.tool_calls[i:])
                     return self._force_finalize(turn, root, verdict.abort_reason)
-                self._execute(turn, root, call, verdict)
+                perm = self._check_permission(turn, call, verdict)
+                if perm is not None and perm.aborted:
+                    self.trace.record_guardrail(
+                        turn.turn_index,
+                        root,
+                        name=perm.guardrail,
+                        decision="abort",
+                        reason="permission_abort",
+                        state_path=tuple(s.value for s in perm.transitions),
+                    )
+                    self.state.skip_calls(turn.turn_index, resp.tool_calls[i:])
+                    return self._force_finalize(turn, root, "permission_abort")
+                abort_after = self._execute(turn, root, call, verdict, perm)
+                if abort_after is not None:
+                    self.state.skip_calls(turn.turn_index, resp.tool_calls[i + 1 :])
+                    return self._force_finalize(turn, root, abort_after)
             wrap_up = self.guards.after_round(turn)
             if wrap_up:
                 reason, guard = wrap_up
-                self._guard_event(turn, root, guard, "abort", reason)
+                self.trace.record_guardrail(
+                    turn.turn_index, root, name=guard, decision="abort", reason=reason
+                )
                 return self._force_finalize(turn, root, reason)
+
+    def _check_permission(
+        self, turn: TurnState, call: ToolCall, verdict: Verdict
+    ) -> PermissionDecision | None:
+        if verdict.cached is not None:
+            return None
+        tool = self.registry.get(call.name)
+        return self.permissions.evaluate(
+            tool_name=call.name,
+            level=tool.permission if tool is not None else None,
+            arguments=call.arguments,
+            arg_inspector=tool.arg_inspector if tool is not None else None,
+            prior_denials=turn.permission_denials,
+        )
 
     def _chat(self, turn: TurnState, root: Span, *, forced: bool) -> LLMResponse:
         built = context.build(self.state, self.system_prompt, turn.turn_index)
         if built.newly_cleared:
-            self.trace.event(
-                "context_compaction",
+            self.trace.record_compaction(
                 turn.turn_index,
                 root,
-                **{
-                    "tapnow.context.tokens_before": built.tokens_before,
-                    "tapnow.context.tokens_after": built.tokens_after,
-                    "tapnow.context.cleared_steps": built.newly_cleared,
-                },
+                tokens_before=built.tokens_before,
+                tokens_after=built.tokens_after,
+                cleared_steps=built.newly_cleared,
+                pruned_steps=built.pruned_steps,
+                pinned_steps=built.pinned_steps,
             )
-        params = self.llm.request_params
-        attrs = {
-            "gen_ai.operation.name": "chat",
-            "gen_ai.request.model": params.get("model"),
-            "gen_ai.request.temperature": params.get("temperature"),
-            "gen_ai.request.seed": params.get("seed"),
-            "gen_ai.input.messages": built.messages,
-            "tapnow.forced_finalize": forced,
-        }
-        with self.trace.span("chat", turn.turn_index, root, **attrs) as sp:
+        with self.trace.chat_call(
+            turn.turn_index,
+            root,
+            request_params=self.llm.request_params,
+            messages=built.messages,
+            forced=forced,
+        ) as sp:
             try:
                 resp = self.llm.chat(built.messages, self._tool_schemas, "none" if forced else None)
             except LLMError as exc:
-                sp.attributes["error.type"] = exc.error_type
-                sp.attributes["error.message"] = str(exc)
-                sp.attributes["tapnow.llm.retries"] = exc.retries
+                self.trace.fail_chat(sp, exc)
                 raise
-            sp.attributes.update(
-                {
-                    "gen_ai.response.model": resp.model,
-                    "gen_ai.response.id": resp.response_id,
-                    "gen_ai.response.finish_reasons": [resp.finish_reason],
-                    "gen_ai.usage.input_tokens": resp.usage.input_tokens,
-                    "gen_ai.usage.output_tokens": resp.usage.output_tokens,
-                    "gen_ai.output.messages": [resp.assistant_message()],
-                    "tapnow.llm.retries": resp.retries,
-                }
-            )
-            if resp.usage.cached_tokens is not None:
-                sp.attributes["tapnow.usage.cached_tokens"] = resp.usage.cached_tokens
-            if resp.reasoning:
-                sp.attributes["tapnow.reasoning"] = resp.reasoning
+            self.trace.finish_chat(sp, resp)
         turn.add_usage(resp.usage)
         return resp
 
-    def _execute(self, turn: TurnState, root: Span, call: ToolCall, verdict: Verdict) -> None:
-        attrs = {
-            "gen_ai.operation.name": "execute_tool",
-            "gen_ai.tool.name": call.name,
-            "gen_ai.tool.call.id": call.id,
-            "gen_ai.tool.call.arguments": call.arguments,
-        }
-        with self.trace.span("execute_tool", turn.turn_index, root, **attrs) as sp:
+    def _execute(
+        self,
+        turn: TurnState,
+        root: Span,
+        call: ToolCall,
+        verdict: Verdict,
+        perm: PermissionDecision | None,
+    ) -> str | None:
+        tool = self.registry.get(call.name)
+        pin_candidate = bool(tool and tool.pin_in_context)
+        post_guard: tuple[str, str, str, tuple[str, ...] | None] | None = None
+        abort_after: str | None = None
+
+        with self.trace.tool_call(
+            turn.turn_index, root, name=call.name, call_id=call.id, arguments=call.arguments
+        ) as sp:
             cached = verdict.cached
             result: ToolResult
             warning: str | None = None
             if cached is not None:
                 result = cached.result
                 warning = REPEAT_WARNING.format(step=cached.step_id)
-                self._guard_event(turn, root, "repeat_call", "warn", warning)
+                self.trace.record_guardrail(
+                    turn.turn_index, root, name="repeat_call", decision="warn", reason=warning
+                )
+            elif perm is not None and not perm.allowed:
+                result = self.registry.denied_result(call.name, perm.to_error())
+                turn.note_permission_denial()
+                post_guard = (
+                    perm.guardrail or "permission_policy",
+                    "block",
+                    perm.reason,
+                    tuple(s.value for s in perm.transitions),
+                )
             else:
                 result = self.registry.execute(call.name, call.arguments)
                 turn.note_result(call.name, result)
-            step = self.state.record_step(
-                turn, call, result, warning=warning, cache_hit=cached is not None
-            )
-            if cached is None:
-                turn.seen_fingerprints[verdict.fingerprint] = CachedCall(1, result, step.step_id)
-            sp.attributes.update(
-                {
-                    "gen_ai.tool.call.result": step.result_text,
-                    "tapnow.step_id": step.step_id,
-                    "tapnow.tool.ok": result.ok,
-                    "tapnow.tool.retryable": result.error["retryable"] if result.error else None,
-                    "tapnow.tool.truncated": result.truncated,
-                    "tapnow.tool.row_count": result.row_count,
-                    "tapnow.tool.executed_sql": result.executed_sql,
-                    "tapnow.tool.cache_hit": cached is not None,
-                }
-            )
-            if result.error:
-                sp.attributes["error.type"] = result.error["type"]
-        if result.error and result.error["type"] == "permission_denied":
-            self._guard_event(turn, root, "sql_readonly", "block", result.error["message"])
+                if result.error and result.error["type"] == "permission_denied":
+                    if turn.permission_denials >= 2:
+                        post_guard = ("sql_readonly", "abort", "permission_abort", None)
+                        abort_after = "permission_abort"
+                    else:
+                        post_guard = ("sql_readonly", "block", result.error["message"], None)
 
-    def _guard_event(
-        self, turn: TurnState, root: Span, name: str | None, decision: str, reason: str
-    ) -> None:
-        self.trace.event(
-            "guardrail",
-            turn.turn_index,
-            root,
-            **{
-                "tapnow.guardrail.name": name,
-                "tapnow.guardrail.decision": decision,
-                "tapnow.guardrail.reason": reason,
-            },
-        )
+            step = self.state.record_step(
+                turn,
+                call,
+                result,
+                warning=warning,
+                cache_hit=cached is not None,
+                pin_candidate=pin_candidate,
+            )
+            is_perm_denied = bool(result.error and result.error["type"] == "permission_denied")
+            if cached is None and (result.ok or not is_perm_denied):
+                turn.seen_fingerprints[verdict.fingerprint] = CachedCall(1, result, step.step_id)
+            self.trace.finish_tool(sp, step, result)
+
+        if post_guard is not None:
+            g_name, g_decision, g_reason, g_path = post_guard
+            self.trace.record_guardrail(
+                turn.turn_index,
+                root,
+                name=g_name,
+                decision=g_decision,
+                reason=g_reason,
+                state_path=g_path,
+            )
+        return abort_after
 
     def _llm_failed(self, turn: TurnState) -> tuple[str, str]:
         logger.warning("model call failed in turn %s", turn.turn_index)
