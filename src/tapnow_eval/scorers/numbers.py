@@ -26,6 +26,7 @@ _CONCLUSION = re.compile(r"(?:^|\n)#{1,4}\s*结论[^\n]*\n(.*?)(?=\n#{1,4}\s|\Z)
 
 _TIME_FACTORS = {"ms": 1.0, "毫秒": 1.0, "秒": 1000.0, "s": 1000.0, "分钟": 60000.0, "min": 60000.0}
 MAX_PAIR_NUMBERS = 30
+MAX_CROSS_RATES = 300
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,8 @@ def _walk(node: Any, leaves: list[float], objects: list[list[float]]) -> None:
         own = [float(v) for v in node if isinstance(v, (int, float)) and not isinstance(v, bool)]
         if own:
             objects.append(own)
+        else:
+            leaves.append(float(len(node)))
         for v in node:
             _walk(v, leaves, objects)
 
@@ -151,6 +154,7 @@ def build_candidates(tool_texts: list[str]) -> list[float]:
     trade-off is accepted so that honest 'rose 7.5x' statements are not flagged.
     """
     values: set[float] = set()
+    rates: dict[float, None] = {}
     for text in tool_texts:
         try:
             node = json.loads(text)
@@ -160,13 +164,20 @@ def build_candidates(tool_texts: list[str]) -> list[float]:
         objects: list[list[float]] = []
         _walk(node, leaves, objects)
         for v in leaves:
-            values.update((v, v * 100))
+            # Answers state magnitudes ("z=-0.63" is read as 0.63), so signs are dropped.
+            values.update((abs(v), abs(v) * 100))
+            if 0 < abs(v) <= 1:
+                rates[abs(v)] = None
         for own in objects:
             for a, b in itertools.combinations(own[:MAX_PAIR_NUMBERS], 2):
                 diff = abs(a - b)
                 values.update((diff, diff * 100))
                 if a and b:
-                    values.update((a / b, b / a))
+                    ratio = abs(a / b)
+                    values.update((ratio, 1 / ratio, ratio * 100, 100 / ratio))
+    # "X 与 Y 相差 N 个百分点" compares rates taken from different tool results.
+    for a, b in itertools.combinations(list(rates)[:MAX_CROSS_RATES], 2):
+        values.add(abs(a - b) * 100)
     return sorted(values)
 
 

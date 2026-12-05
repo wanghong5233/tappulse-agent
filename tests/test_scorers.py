@@ -132,6 +132,18 @@ def test_candidates_cover_percent_difference_and_unit_conversion() -> None:
     assert not numbers.claim_supported(bad[0], candidates)
 
 
+def test_candidates_cover_derived_rates_signs_list_sizes_and_cross_result_gaps() -> None:
+    # Found on baseline_v1: each of these honest statements was flagged as a fatal hallucination.
+    pair = envelope({"total_rows": 92901, "negative_rows": 273})
+    z_score = envelope({"rows": [[-0.63]]})
+    names = envelope({"models": ["flux-3", "kling-o3", "wan-3.0"]})
+    rate_a, rate_b = envelope({"rows": [[0.088]]}), envelope({"rows": [[0.1217]]})
+    candidates = numbers.build_candidates([pair, z_score, names, rate_a, rate_b])
+    for text in ("占全量的 0.29%", "z 分数是 0.63", "只有 3 个模型", "两者相差约 3.4 个百分点"):
+        assert all(numbers.claim_supported(c, candidates) for c in numbers.extract_claims(text))
+    assert not numbers.claim_supported(numbers.extract_claims("相差约 9.9 个百分点")[0], candidates)
+
+
 def test_time_claims_match_tool_values_in_seconds_or_milliseconds() -> None:
     seconds = numbers.build_candidates([envelope({"rows": [[6.8409]]})])
     millis = numbers.build_candidates([envelope({"rows": [[6841]]})])
