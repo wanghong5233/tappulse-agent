@@ -38,4 +38,5 @@ select = ["E", "F", "I", "W"]
 
 [tool.ruff.lint.per-file-ignores]
 "data/generate_db.py" = ["E501"]
+"data/plot_overview.py" = ["E501"]
 "src/tapnow_eval/judge.py" = ["E501"]

@@ -13,17 +13,14 @@
 
 ## 当前阶段
 
-**S0–S9 基线采集与可靠性校准已完成 · 待人工盲标/复核后进入 M4–M5（分层分析、Case Study 与单点迭代复评）**
+**分模块契约对齐复核中 · §1 数据层已修复闭环并沉淀可视化，待继续复核 §2–§3（Agent Loop）与 §4（评估流水线）后统一重跑最终基线**
 
-- **三路轻量模型（均已实测通过 `pytest -m live`）**：Agent 底座 `qwen3.7-flash`（工具调用、`parallel_tool_calls=False`、`tool_choice="none"`、`seed`、思考开关全部通过）｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
-- **S9 `baseline_v1` 实跑结果（全流程耗时约 11.7 分钟，标价总成本约 3.24 元，0 条崩溃、0 条 `judge_error`）**：
-  - 采集：30 条用例 × 3 次 = 90/90 会话完成；主 Judge 90 条全量打分完成；复评 Judge 按 `--trial 1` 覆盖全部 30 条独立用例完成；`holdout`（10 条用例 / 30 次会话）保持封存。
-  - Dev 集（20 条用例 / 60 次会话）基线表现：试验通过率 `20.0%`（12/60，Wilson 95% `[11.8%, 31.8%]`）；22/60 次会话加权分 `S_w >= 70` 但被一票否决门禁拦截；方差解释力最大切面为 `tool_bucket`（`η² = 0.406`，呈现明显倒 U 型：`0-1` 次调用均值 37.0、`2-3` 次均值 71.3、`7+` 次均值 40.7）。
-  - 评估器自检（`calibration.json`）：规则与 Judge A 一致率 `75.6%`（`κ = 0.511`）；跨家族复评（`n=30` 独立用例）`behavior` `κ = 0.956`、`fatal_hallucination` `κ = 0.658`、`reaction` `κ = 0.561`；扰动检出率 `fake_number = 1.00`（10/10）、`wrong_slice = 1.00`（3/3），`drop_definition = 0.30`（3/10，诚实标为不可靠局限）、`causal_rewrite` 合格池 `n = 0`。
-- **待人工复核点**：
-  1. 过目 `data/eval_cases.yaml`（30 条评测问法）与 S9 基线切面数据；
-  2. （可选或立即完成）对抽出的 10 条优先分歧/分层样本填写 `data/annotations/human_labels.csv`（脱敏盲评长卷已导出至 `temp/blind_cases/*.md`），随后一键重跑 `calibrate` 补齐人机 `κ`。
-- **下一步**：确认基线复核结论 → 制定并执行 M4–M6（撰写任务一/任务二交付文档与 Case Study、针对基线头号问题落地 1 项改进做同口径复评、解封 `holdout` 验证泛化、审计打包）。
+- **三路轻量模型（均已实测通过 `pytest -m live`）**：Agent 底座 `qwen3.7-flash` ｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
+- **§1 数据层复核与修正已闭环**：
+  - 修复了 `data/generate_db.py` 跨切片核查发现的 3 处实现差距：① `D1` 改为同日原地日志重发（消除跨日克隆造成的 `total_rows - distinct_task_ids != duplicate_copies` 评估误判与负排队时长污染）；② 移除 `E1/E3` 窗口期的人工流量强灌（消除 `11-21` 回滚日 `1080p` 流量暴涨 6 倍的失真）；③ 补齐 24 小时连续日内分布、未开始即取消任务 `completed_at=None` 状态机一致性、前 10% 用户贡献 `50.6%` 任务重尾度以及各模型 10 月基线失败率 `3.8%–8.0%` 梯度，并新增 `test_realism_invariants_and_no_cross_date_corruption` 单测锁死。
+  - 新库指纹已更新为 `e6bbbc9481f2...`（Golden 缓存已同步重算），并在 `data/README.md` + `data/figures/` 沉淀了四组高清全景可视化与 14 模式对照表。
+- **注意**：仓库中现有的 `traces/baseline_v1/` 对应旧数据指纹 `9a5bfcbc59a2...`；按既定节奏，待 §2–§3（Loop & Trace）与 §4（评估模块）代码全部复核完毕后，再花约 3.2 元一次性重跑干净的 `baseline_v1`，随后完成 10 条盲标与单点迭代。
+- **下一步**：复核 `ARCHITECTURE.md` 第二部分（§2–§3 Agent Loop、工具与 Trace）与源码的一致性 → 复核第三部分（§4 评估体系）→ 统一重跑最终基线。
 
 ## 后续主干路线
 
