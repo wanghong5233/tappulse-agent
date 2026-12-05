@@ -27,7 +27,10 @@ class ProfileDataQualityParams(BaseModel):
 
     start_date: str | None = Field(default=None, description="起始日期，缺省为数据起点")
     end_date: str | None = Field(default=None, description="结束日期，缺省为数据终点")
-    columns: list[ProfileColumn] | None = Field(default=None, description="只统计这些列的缺失率")
+    columns: list[ProfileColumn] | None = Field(
+        default=None,
+        description="仅用于筛选缺失率统计列；重复 task_id 始终自动检查，无需传 task_id",
+    )
 
     @field_validator("start_date", "end_date")
     @classmethod

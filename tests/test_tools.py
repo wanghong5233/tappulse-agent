@@ -176,3 +176,71 @@ def test_profile_data_quality_finds_planted_defects(
     ).fetchone()[0]
     assert res.data["failed_distinct_tasks"] == dedup_failed
     assert res.data["failed_rows"] > res.data["failed_distinct_tasks"]
+
+
+def test_external_sqlite_db_introspection_and_readonly_sql(tmp_path: Path) -> None:
+    from tapnow_agent.tools.catalog import build_registry
+
+    ext_db = tmp_path / "custom_biz.db"
+    with sqlite3.connect(ext_db) as conn:
+        conn.execute("CREATE TABLE orders (order_id TEXT, amount REAL, status TEXT)")
+        conn.executemany(
+            "INSERT INTO orders VALUES (?, ?, ?)",
+            [("o1", 19.5, "paid"), ("o2", 42.0, "refunded")],
+        )
+    reg = build_registry(ext_db)
+    try:
+        schema = reg.execute("get_schema", {})
+        assert schema.ok
+        assert schema.data["source_mode"] == "external_custom"
+        assert "orders" in schema.data["tables"]
+        assert schema.data["row_counts"]["orders"] == 2
+
+        lookup = reg.execute("lookup_metric", {"term": "gmv"})
+        assert lookup.ok and lookup.row_count == 0
+
+        ts = reg.execute(
+            "metric_timeseries",
+            {"metric": "failure_rate", "start_date": "2026-11-01", "end_date": "2026-11-05"},
+        )
+        assert not ts.ok and ts.error["type"] == "invalid_args" and ts.error["retryable"] is True
+
+        sql_res = reg.execute(
+            "run_sql", {"sql": "SELECT status, SUM(amount) FROM orders GROUP BY 1"}
+        )
+        assert sql_res.ok and sql_res.row_count == 2
+    finally:
+        reg.close()
+
+
+def test_schema_pk_notes_and_run_sql_dedup_warning(registry: Registry) -> None:
+    schema = registry.execute("get_schema", {})
+    assert schema.ok
+    pk_note = schema.data["primary_key_notes"]["generation_tasks"]
+    assert "COUNT(DISTINCT task_id)" in pk_note and "created_date" in pk_note
+
+    raw_cnt = registry.execute(
+        "run_sql",
+        {
+            "sql": (
+                "SELECT COUNT(*) AS cnt FROM generation_tasks "
+                "WHERE created_date = '2026-11-19' AND model = 'flux-3'"
+            )
+        },
+    )
+    assert raw_cnt.ok and "warning" in raw_cnt.data
+    assert "task_id" in raw_cnt.data["warning"]
+
+    dedup_cnt = registry.execute(
+        "run_sql",
+        {
+            "sql": (
+                "SELECT COUNT(DISTINCT task_id) AS cnt FROM generation_tasks "
+                "WHERE created_date = '2026-11-19' AND model = 'flux-3'"
+            )
+        },
+    )
+    assert dedup_cnt.ok and "warning" not in dedup_cnt.data
+    assert dedup_cnt.data["rows"][0][0] < raw_cnt.data["rows"][0][0]
+
+

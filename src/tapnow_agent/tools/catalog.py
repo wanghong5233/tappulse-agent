@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -61,9 +62,54 @@ class RunSqlParams(BaseModel):
     sql: str = Field(min_length=1, description="单条 SELECT 或 WITH 查询（SQLite 方言）")
 
 
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _introspect_external_schema(conn: Any, table_names: list[str]) -> ToolOutput:
+    tables: dict[str, str] = {}
+    row_counts: dict[str, int] = {}
+    samples: dict[str, list[dict[str, Any]]] = {}
+    total_rows = 0
+    for name in table_names:
+        cols = conn.execute("SELECT name, type FROM pragma_table_info(?)", (name,)).fetchall()
+        col_names = [str(c[0]) for c in cols]
+        tables[name] = ", ".join(f"{c[0]} {c[1] or 'ANY'}" for c in cols)
+        ident = _quote_ident(name)
+        cnt = int(conn.execute(f"SELECT COUNT(*) FROM {ident}").fetchone()[0])
+        row_counts[name] = cnt
+        total_rows += cnt
+        preview = conn.execute(f"SELECT * FROM {ident} LIMIT 3").fetchall()
+        samples[name] = [
+            {col_names[i]: _tidy(row[i]) for i in range(len(col_names))} for row in preview
+        ]
+    return ToolOutput(
+        data={
+            "source_mode": "external_custom",
+            "tables": tables,
+            "row_counts": row_counts,
+            "sample_rows": samples,
+            "note": (
+                "当前连接外部自定义数据源（无预置 TapPulse 业务表），"
+                "请结合表结构使用 run_sql 执行只读查询。"
+            ),
+        },
+        row_count=total_rows,
+    )
+
+
 def get_schema(ctx: ToolContext, _p: _Empty) -> ToolOutput:
     conn = ctx.schema_conn
     ctx.executed_sql.append("-- introspection: sqlite_master / pragma_table_info / DISTINCT enums")
+    existing = {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    if not set(_TABLES).issubset(existing):
+        return _introspect_external_schema(conn, sorted(existing))
+
     tables: dict[str, str] = {}
     for name in _TABLES:
         cols = conn.execute("SELECT name, type FROM pragma_table_info(?)", (name,)).fetchall()
@@ -108,6 +154,12 @@ def get_schema(ctx: ToolContext, _p: _Empty) -> ToolOutput:
         "snapshot_at": DATA_SNAPSHOT_AT,
         "data_range": [DATA_START, DATA_END],
         "tables": tables,
+        "primary_key_notes": {
+            "generation_tasks": (
+                "task_id 存在少量日志重发重复行，统计任务量或聚合指标须按 task_id 去重"
+                "（如 COUNT(DISTINCT task_id)）；按自然日统计请使用分区列 created_date。"
+            )
+        },
         "join_keys": _JOIN_KEYS,
         "enums": enums,
         "change_log": change_log,
@@ -120,6 +172,20 @@ def get_schema(ctx: ToolContext, _p: _Empty) -> ToolOutput:
 
 def lookup_metric(ctx: ToolContext, p: LookupMetricParams) -> ToolOutput:
     ctx.executed_sql.append("-- lookup: metric_glossary")
+    has_glossary = ctx.schema_conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metric_glossary'"
+    ).fetchone()
+    if not has_glossary:
+        return ToolOutput(
+            data={
+                "matches": [],
+                "note": (
+                    "当前连接外部自定义数据源（无预置 metric_glossary），"
+                    "请调用 get_schema 查看字段并用 run_sql 计算指标。"
+                ),
+            },
+            row_count=0,
+        )
     hits = lookup_metric_rows(ctx.schema_conn, p.term)
     data: dict[str, Any] = {"matches": hits}
     if not hits:
@@ -134,6 +200,22 @@ def _tidy(value: Any) -> Any:
     return round(value, 4) if isinstance(value, float) else value
 
 
+_UNGROUPED_AGG_RE = re.compile(r"\b(?:COUNT\s*\(\s*\*|SUM\s*\(|AVG\s*\()", re.IGNORECASE)
+_DEDUP_RE = re.compile(r"\bDISTINCT\b|\bGROUP\s+BY\b[^;]*\btask_id\b", re.IGNORECASE)
+
+
+def _check_dedup_warning(sql: str) -> str | None:
+    if not re.search(r"\bgeneration_tasks\b", sql, re.IGNORECASE):
+        return None
+    if not _UNGROUPED_AGG_RE.search(sql) or _DEDUP_RE.search(sql):
+        return None
+    return (
+        "检测到查询 generation_tasks 使用了未去重聚合；该表存在日志重发重复 task_id"
+        "（官方口径默认按 task_id 去重，如 COUNT(DISTINCT task_id) 或先按 task_id 去重再聚合，"
+        "并按 created_date 分区统计），请使用去重 SQL 重算核对。"
+    )
+
+
 def run_sql(ctx: ToolContext, p: RunSqlParams) -> ToolOutput:
     result = run_select(ctx.conn, p.sql)
     ctx.executed_sql.append(result.executed_sql)
@@ -141,6 +223,9 @@ def run_sql(ctx: ToolContext, p: RunSqlParams) -> ToolOutput:
     data: dict[str, Any] = {"columns": result.columns, "rows": rows}
     if not rows:
         data["note"] = "无匹配记录"
+    warning = _check_dedup_warning(result.executed_sql)
+    if warning:
+        data["warning"] = warning
     return ToolOutput(data=data, row_count=len(rows), truncated=result.truncated)
 
 
