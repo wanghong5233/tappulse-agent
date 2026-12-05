@@ -13,7 +13,7 @@
 
 ## 当前阶段
 
-**新库干净 `baseline_v1`（30×3 会话 + 主/副裁判 + 三项自动信度校准 + `dev` 分层分析）已完成落盘（`holdout` 严格封存），待审阅提交后进入 `iter_v2` 单点迭代**
+**5 分 41 秒实机演示录屏与 `iter_v2` 证据引用守卫（`unbacked_citation`）代码已就绪并通过 157 条单测，待审阅提交后启动 `iter_v2` 全量复评与 `holdout` 解封对比**
 
 - **三路轻量模型**：Agent 底座 `qwen3.7-flash` ｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
 - **全链路契约复核已闭环**：§1 数据层（commits `0efb2cb`、`7c1e24e`，指纹 `e6bbbc9481f2...`）、§2–§3 运行时与 Trace（commits `f254864`、`508dda8`）、§4 评估器与用例校准（commits `db2780a`、`848a14e`、`a5b7df2`）。
@@ -21,9 +21,8 @@
   - 全量 90 条会话 100% 正常落盘，主裁判 90 条与副裁判 30 条均 `0` 条 `judge_error`；评估器失真全面消除（`edge_01` 空集 `97.3` 分 `3/3` 通过、`edge_02` 拒绝 `99.5` 分 `3/3` 通过、`dq_01..03` 用例通过率 `100%`，伪 `safety_violation` 归零）。
   - **裁判信度校准（仅 `dev`）**：规则与 Judge A 一致率 `0.783`；跨家族复评 `behavior` `κ = 1.000`、`fatal_hallucination` `κ = 0.900`，而模拟用户主观 `reaction` `κ = 0.348 < 0.40` 按预登记标准自动标为 `unreliable`（后续做剔除 `D4` 敏感性重算）；扰动测试 `fake_number` 检出率 `1.000`、`wrong_slice` `1.000`，`causal_rewrite`（`0.333`）与 `drop_definition`（`0.400`）检出不足如实标为 `unreliable`。
   - **`dev` 核心故障画像**：试验通过率 `38.3%`（`23/60`，Wilson 95% `[27.1%, 51.0%]`），用例多数决通过率 `45.0%`（`9/20`，`pass@3 = 50.0%`、`pass^3 = 20.0%`；剔除 `D4` 敏感性重算后用例通过率为 `8/20 = 40.0%`），组间差异最大切面为 `category`（`η² = 0.489`）与 `token_band`（`η² = 0.420`）；37 次失败中 **`hallucination` 占 `30/37`（`81.1%`，24 次零工具调用捏造 `[S#]` 引用，另有多轮第 3 轮如 `rca_01.t1` 漏调工具伪造 `[S10]` 及 `dq_01.t1` 比率张冠李戴）**，**`incomplete_answer` 占 `6/37`（`simple_01`/`simple_03` 跳过指标字典手写未去重 `COUNT(*)`）**，工具调用数与得分呈显著倒 U 曲线（`0-1` 步均值 `48.1` → `2-3` 步 `78.7` → `4-6` 步 `76.0` → `7+` 步 `40.0`）。
-- **初步交付文档已就绪**：已完成 `deliverables/任务一/设计文档.md`、`deliverables/任务二/{评估设计.md, 评估结果表.csv, case_study.md, 迭代建议.md}`、`README.md` 与 `requirements.txt` 初版落盘（`holdout` 仍严格封存）。
-- **录屏候选素材备忘**（仅留状态备忘，不入交付物）：① 零工具捷径编造幽灵 `[S#]`（如 `rca_02` / `simple_02`）经 Harness `unbacked_citation` 守卫实时拦截并复跑自愈；② `baseline_v1.rca_01.t1` 前两轮 9 步精准下钻却在第 3 轮跳过查库凭空捏造 `[S10]`；③ `baseline_v1.dq_01.t1` 把全表空错误码率 `93.79%` 张冠李戴成失败记录缺失率（`S_w = 100 -> S_final = 40`）。
-- **下一步**：录制最低保底版终端实机演示与排障视频 → 落地 `iter_v2` 单点修复（`unbacked_citation` 守卫）跑全量复评并解封 `holdout` 完成 `改后复评.md`。
+- **保底版实机录屏与初步交付物已齐备**：已完成 Windows Terminal 全屏实机演示录屏 `temp/TapNow_Agent_演示录屏_MVP_王鸿.mp4`（`05:41`，1920×1080 H.264，完整记录零工具 `[S1]` 幻觉复现 → `unbacked_citation` 守卫修复 → 实时拦截与 8 步下钻自愈 → 双图预览与只读安全拦截 → 离线评估校准），并同步写入 `deliverables/任务一/录屏链接.md`；任务一/二初步交付文档已全部就绪。
+- **下一步**：审阅提交 `iter_v2` 守卫原子修复 commit（确保 `iter_v2` 运行轨迹 `code_dirty=false`）→ 运行 `iter_v2` 30×3 会话与裁判打分 → 解封 `holdout` 完成 `compare` 配对检验、`改后复评.md` 与 `ai_workflow_log.md` 终章收口。
 
 ## 后续主干路线
 
