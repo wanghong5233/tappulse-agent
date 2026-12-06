@@ -247,3 +247,82 @@ def test_casefile_lists_every_span_and_hides_scores_when_blind(
     if isinstance(fingerprint, str) and len(fingerprint) >= 12:
         assert fingerprint[:12] in blind
     assert record["run_config"]["prompt_sha256"][:12] in blind
+
+
+def test_eval_inspect_and_plot_cli(tmp_path: Path, monkeypatch, capsys) -> None:
+    from tapnow_eval.__main__ import main as eval_main
+
+    base_dir = tmp_path / "baseline_v1"
+    new_dir = tmp_path / "iter_v2"
+    base_dir.mkdir()
+    new_dir.mkdir()
+
+    base_scores = [
+        make_score(
+            "simple_02",
+            1,
+            33.0,
+            category="simple_query",
+            split="dev",
+            gates=("G1", "G5"),
+            passed=False,
+            primary="hallucination",
+            judges=_judges(),
+        ),
+        make_score(
+            "simple_03",
+            1,
+            60.0,
+            category="simple_query",
+            split="holdout",
+            gates=("G5",),
+            passed=False,
+            primary="incomplete_answer",
+            judges=_judges(),
+        ),
+    ]
+    base_scores[1].s_w = 86.5
+    new_scores = [
+        make_score(
+            "simple_02",
+            1,
+            100.0,
+            category="simple_query",
+            split="dev",
+            gates=(),
+            passed=True,
+            judges=_judges(),
+        ),
+        make_score(
+            "simple_03",
+            1,
+            60.0,
+            category="simple_query",
+            split="holdout",
+            gates=("G5",),
+            passed=False,
+            primary="incomplete_answer",
+            judges=_judges(),
+        ),
+    ]
+    new_scores[1].s_w = 88.0
+
+    save_scores(base_scores, base_dir / "scores.json")
+    save_scores(new_scores, new_dir / "scores.json")
+    monkeypatch.setenv("TAPNOW_TRACE_ROOT", str(tmp_path))
+
+    rc_insp = eval_main(["inspect", "simple_02", "simple_03"])
+    assert rc_insp == 0
+    out_insp = capsys.readouterr().out
+    assert "simple_02" in out_insp
+    assert "simple_03" in out_insp
+    assert "JudgeA[minor/unsupported_fact]" in out_insp
+
+    chart_dir = tmp_path / "charts"
+    rc_plot = eval_main(["plot", "--out-dir", str(chart_dir)])
+    assert rc_plot == 0
+    out_plot = capsys.readouterr().out
+    assert "eval_paired_lift.png" in out_plot
+    assert "eval_veto_and_decay.png" in out_plot
+    assert (chart_dir / "eval_paired_lift.png").stat().st_size > 10_000
+    assert (chart_dir / "eval_veto_and_decay.png").stat().st_size > 10_000

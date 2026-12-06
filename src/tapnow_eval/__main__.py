@@ -139,6 +139,25 @@ def main(argv: list[str] | None = None) -> int:
     summ.add_argument("--new", default="iter_v2")
     summ.set_defaults(func=cmd_summary)
 
+    insp = sub.add_parser("inspect", help="inspect paired case scores, gates and judge rationales")
+    insp.add_argument(
+        "case_ids", nargs="+", help="case ids to inspect, e.g. simple_02 rca_03 simple_03"
+    )
+    insp.add_argument("--base", default="baseline_v1")
+    insp.add_argument("--new", default="iter_v2")
+    insp.set_defaults(func=cmd_inspect)
+
+    plt_cmd = sub.add_parser("plot", help="render publication-grade evaluation diagnostic charts")
+    plt_cmd.add_argument("--base", default="baseline_v1")
+    plt_cmd.add_argument("--new", default="iter_v2")
+    plt_cmd.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="output directory (default: traces/<new>/charts)",
+    )
+    plt_cmd.set_defaults(func=cmd_plot)
+
     args = parser.parse_args(argv)
     if args.command is None:
         args.base = "baseline_v1"
@@ -632,6 +651,169 @@ def cmd_summary(args: argparse.Namespace) -> int:
                 print(f"  {_c('32', '▲', ansi)} 显著改善用例：{' · '.join(top_up)}")
             if top_down:
                 print(f"  {_c('33', '▼', ansi)} 回退披露用例：{' · '.join(top_down)}")
+    print()
+    return 0
+
+
+def _pick_representative_trial(trials: list[TrialScore]) -> TrialScore | None:
+    if not trials:
+        return None
+    traps = [t for t in trials if t.gates and t.s_w is not None and t.s_w >= 80.0]
+    if traps:
+        return max(traps, key=lambda t: float(t.s_w or 0.0))
+    failed = [t for t in trials if t.passed is False]
+    if failed:
+        return sorted(failed, key=lambda t: t.trial or 0)[0]
+    return sorted(trials, key=lambda t: t.trial or 0)[0]
+
+
+def _truncate_line(text: str, limit: int = 112) -> str:
+    compact = " ".join(text.split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1] + "…"
+
+
+def _format_trial_brief(t: TrialScore) -> str:
+    dims = " ".join(
+        f"{k}={t.dims[k].score:.0f}"
+        for k in ("D1", "D2", "D3", "D4")
+        if k in t.dims and t.dims[k].score is not None
+    )
+    sw = f"{t.s_w:.1f}" if t.s_w is not None else "n/a"
+    sf = f"{t.s_final:.1f}" if t.s_final is not None else "n/a"
+    gate = ",".join(t.gates) if t.gates else "none"
+    calls = (t.metrics or {}).get("tool_calls", "?")
+    return f"{t.trace_id} | calls={calls} | {dims} | S_w={sw} → S_final={sf} (gate={gate})"
+
+
+def _trial_key_rationale(t: TrialScore) -> str:
+    if t.judges.a and t.judges.a.claims:
+        fatal = [c for c in t.judges.a.claims if c.severity == "fatal"]
+        claim = fatal[0] if fatal else t.judges.a.claims[0]
+        return f"JudgeA[{claim.severity}/{claim.type}]: {_truncate_line(claim.reason, 118)}"
+    d3 = t.dims.get("D3")
+    d2 = t.dims.get("D2")
+    parts: list[str] = []
+    if d2 and d2.reason:
+        parts.append(f"D2({d2.reason})")
+    if d3 and d3.reason:
+        parts.append(f"D3({d3.reason})")
+    if t.primary_class:
+        parts.append(f"主故障={t.primary_class}")
+    return _truncate_line(" · ".join(parts) or "全维度通过，无异常门禁", 148)
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    ansi = _use_ansi()
+    try:
+        base_scores = _load_score_file(run_dir(args.base) / "scores.json")
+        new_scores = _load_score_file(run_dir(args.new) / "scores.json")
+    except FileNotFoundError as exc:
+        return _die(f"找不到 {exc}")
+
+    cases = {c.case_id: c for c in load_cases()}
+    print(
+        f"\n{_c('1;36', '◆', ansi)} "
+        f"{_c('1', '微观 Case 剖析：评分理由 · Veto 门禁 · 模拟用户反馈', ansi)} "
+        f"{_c('2', f'({args.base} → {args.new})', ansi)}"
+    )
+
+    for cid in args.case_ids:
+        b_trials = [s for s in base_scores if s.case_id == cid and s.s_final is not None]
+        n_trials = [s for s in new_scores if s.case_id == cid and s.s_final is not None]
+        if not b_trials and not n_trials:
+            print(f"  {_c('33', '!', ansi)} 未找到用例 {cid}")
+            continue
+        case = cases.get(cid)
+        query = " | ".join(t.user for t in case.turns) if case else cid
+        split = case.split if case else (n_trials[0].split if n_trials else "")
+        cat = case.category if case else (n_trials[0].category if n_trials else "")
+
+        b_pass = sum(1 for t in b_trials if t.passed)
+        n_pass = sum(1 for t in n_trials if t.passed)
+        b_mean = sum(float(t.s_final or 0.0) for t in b_trials) / max(len(b_trials), 1)
+        n_mean = sum(float(t.s_final or 0.0) for t in n_trials) / max(len(n_trials), 1)
+        delta = n_mean - b_mean
+        if delta > 5.0:
+            badge = _c(
+                "32",
+                f"▲ +{delta:.1f}  ({b_pass}/{len(b_trials)} → {n_pass}/{len(n_trials)})",
+                ansi,
+            )
+        elif n_pass == 0:
+            badge = _c("31", f"✕ 仍未通过 ({n_pass}/{len(n_trials)} · 均分 {n_mean:.1f})", ansi)
+        else:
+            badge = _c(
+                "33",
+                f"◆ {delta:+.1f}  ({b_pass}/{len(b_trials)} → {n_pass}/{len(n_trials)})",
+                ansi,
+            )
+
+        print(
+            f"\n  {_c('1;37', cid, ansi)} {_c('2', f'[{split} · {cat}]', ansi)}  "
+            f"「{_truncate_line(query, 62)}」  {badge}"
+        )
+
+        # Pick the most diagnostic trial from base & new to display side by side
+        b_rep = _pick_representative_trial(b_trials)
+        n_rep = _pick_representative_trial(n_trials)
+        if b_rep is not None:
+            print(f"  {_c('2', '├─ base:', ansi)} {_format_trial_brief(b_rep)}")
+            if b_rep.gates:
+                print(f"  {_c('2', '│  理由:', ansi)} {_trial_key_rationale(b_rep)}")
+        if n_rep is not None:
+            tag_c = "32" if n_rep.passed else "33"
+            print(f"  {_c(tag_c, '├─ new :', ansi)} {_format_trial_brief(n_rep)}")
+            print(f"  {_c('2', '│  理由:', ansi)} {_trial_key_rationale(n_rep)}")
+            # Highlight the simulated user reaction (proving D4 blind-spot vs hard Veto!)
+            if n_rep.gates and n_rep.judges.c:
+                ref_sim, ref_tag = n_rep, "new"
+            elif b_rep and b_rep.gates and b_rep.judges.c:
+                ref_sim, ref_tag = b_rep, "base"
+            else:
+                ref_sim, ref_tag = n_rep, "new"
+            if ref_sim and ref_sim.judges.c:
+                d4 = ref_sim.dims.get("D4")
+                d4_s = f"{d4.score:.0f}" if d4 and d4.score is not None else "?"
+                utt = _truncate_line(ref_sim.judges.c.next_user_utterance, 96)
+                warn = (
+                    _c("33", " [盲测模拟用户被流畅回复蒙骗，靠硬门禁兜底]", ansi)
+                    if (ref_sim.gates and d4 and (d4.score or 0) >= 100.0)
+                    else ""
+                )
+                print(
+                    f"  {_c('2', f'└─ {ref_tag} 模拟用户(D4={d4_s}):', ansi)} 「{utt}」{warn}"
+                )
+    print()
+    return 0
+
+
+def cmd_plot(args: argparse.Namespace) -> int:
+    from tapnow_eval.plots import generate_eval_charts
+
+    ansi = _use_ansi()
+    try:
+        base_scores = _load_score_file(run_dir(args.base) / "scores.json")
+        new_scores = _load_score_file(run_dir(args.new) / "scores.json")
+    except FileNotFoundError as exc:
+        return _die(f"找不到 {exc}")
+
+    out_dir = args.out_dir if args.out_dir is not None else run_dir(args.new) / "charts"
+    charts = generate_eval_charts(
+        base_scores, new_scores, out_dir, base_label=args.base, new_label=args.new
+    )
+    print(
+        f"\n{_c('32', '✓', ansi)} "
+        f"已生成 {len(charts)} 张评估诊断图（150 DPI · 源自冻结 scores.json）："
+    )
+    for idx, (path, desc) in enumerate(charts):
+        try:
+            rel = path.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+        except ValueError:
+            rel = str(path)
+        branch = "└─" if idx == len(charts) - 1 else "├─"
+        print(f"  {_c('2', branch, ansi)} {_c('36', rel, ansi)}  {_c('2', desc, ansi)}")
     print()
     return 0
 
