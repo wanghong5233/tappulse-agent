@@ -190,5 +190,16 @@
   2. **从工具契约根治裸 `COUNT(*)` 漏去重与 `profile_data_quality` 参数试错**：在 `src/tapnow_agent/tools/catalog.py` 为 `get_schema` 新增结构化 `primary_key_notes`（显式声明 `generation_tasks.task_id` 存在日志重发重复行，聚合须用 `COUNT(DISTINCT task_id)` 且按自然日使用分区列 `created_date`），并在 `run_sql` 新增确定性静态检查 `_check_dedup_warning()` 对扫描 `generation_tasks` 的未去重 `COUNT(*)/SUM(/AVG(` 返回非阻断 `warning`；同时在 `src/tapnow_agent/tools/quality.py` 的导出参数 Schema 中明确说明重复 `task_id` 始终自动检查、无需在 `columns` 传入 `task_id`。
 - **验收**：`tests/test_tools.py` 新增 `test_schema_pk_notes_and_run_sql_dedup_warning` 锁定契约行为，`ruff check src tests` 零告警，全量离线单测增至 162 条全绿；实机重启 `tappulse` 同题复测「11月19日 flux-3 的任务量是多少？」，Agent 自动改写 `SELECT COUNT(DISTINCT task_id) ... WHERE created_date = '2026-11-19'` 准确输出去重真值 **`324`**。
 
+## [2026-12-06 13:24 | 阶段：全局展示面收口与可视化升级] 逐面审计 CLI、图表与评估大屏，补齐底层工程与数据科学能力的端到端呈现
+
+- **任务拆解**：沿 `/trace` 展示缺陷的举一反三思路，对全部终端与可视化对外呈现面（`loop.py` 实时事件回调、`cli.py` 步骤流与 `/report` 摘要、`report.py` 图表渲染、`trace_view.py` 瀑布树、`tapnow_eval/__main__.py` 离线复评大屏）执行全链路审计，消除“底层逻辑严密但展示面退化或静默隐藏”的断层。
+- **关键 Prompt / 约束**：
+  - 严守“适度克制、信息完整”的呈现原则：禁止堆砌花哨动效，但须完整透出核心架构护栏与统计证据；严格限定在展示与可观测层改动，零修改提示词、工具 JSON Schema 与冻结的 `baseline_v1 / iter_v2` 盲测数据。
+- **踩坑与纠偏**：
+  1. **多类护栏回调静默缺失与步骤参数腰斩**：`loop.py` 原仅将 `unbacked_citation` 接入 `on_guardrail`，致使 `sql_readonly` 写拦截、`repeat_call` 缓存阻断与 `context_compaction` 压缩在交互终端完全不可见；`cli.py` 将入参硬截断在 92 字符导致 `compare_segments` 与 `run_sql` 核心子句丢失。统一收敛 `_emit_guardrail()` 与 `on_compaction` 回调，在终端按工具类型输出紧凑结构化参数、关键返回洞察、完整不截断 `SQL:` 与黄色 `! warn:` 告警，并在轮末展示 `tokens` 与 `guardrails` 计数。
+  2. **`/report` 统计图排序倒挂与图例遮挡**：旧版 `report.py` 以原生默认样式出图，比率指标直接印小数 `0.020 / 0.085`、缺少 Kitagawa 率/结构总分解副标题、且柱状图未反转 Y 轴导致主导因子 `kling-o3` 沉底；初版美化稿又因左上角图例遮挡峰值标注。改为将图例水平置顶于画布上方、反转 Y 轴并按 `%` / `pp` 规范格式化轴刻度与数据标签，同时新增 `summarize_report_charts()` 在 `/report` 命令行回显图表核心发现。
+  3. **`tappulse-eval` 隐藏高区分度统计检验与中文表头错位**：原汇总表仅输出 12 行简表，隐藏了去 `D4` 稳健性复核、`pass@3 / pass^3` 可靠性、六类分层提升条、`H2` 步数-得分衰减（Spearman `ρ=-0.537`）与 Veto 硬门禁拦截 24 次“伪高分暗坑”统计；初版扩充后中文字宽引发列头偏移且同用例 `rca_03` 重复入列。引入东亚字符宽度对齐 `_pad()` 与按 `case_id` 去重采样，使一屏完整呈现全部关键统计证据。
+- **验收**：实测重绘 `timeseries_S2.png`、`segments_S3.png`、`segments_S4.png` 三张图表零遮挡、`tappulse-eval` 全列对齐、`tests/test_report.py` 新增实时护栏/告警/图表摘要与 L1 瀑布树回归单测，`ruff check src tests` 零告警，全量离线单测增至 163 条全绿。
+
 
 

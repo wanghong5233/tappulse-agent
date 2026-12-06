@@ -13,7 +13,7 @@
 
 ## 当前阶段
 
-**任务一与任务二全部代码、162 条离线单测、双版本冻结评测轨迹及工具契约 P1 热修（OTel 三级 `/trace` 视图 + `task_id` 去重静态契约）均已收口；Part 2 真人 Cursor 实操母带已捕获（`temp/part2_raw_capture.mp4`），正推进 Part 1/3 自动录制、三段精剪合成与门面文档终版对齐**
+**任务一与任务二全部代码、163 条离线单测、双版本冻结评测轨迹、工具契约 P1 热修及全链路展示面升级（实时护栏/告警流、出版级 Kitagawa/时序图表、OTel 三级 `/trace` 视图与 `tappulse-eval` 统计复评全景）均已就绪；Part 2 真人 Cursor 实操母带已捕获（`temp/part2_raw_capture.mp4`），待审阅本次展示面升级 Diff 并提交后即执行 Part 1/3 自动录制与三段合成**
 
 - **三路轻量模型**：Agent 底座 `qwen3.7-flash` ｜ 主 Judge `deepseek-v4.1-flash`（`temperature=0`、关思考）｜ 抽样复评 Judge `kimi-k2.5`（`temperature=0`、关思考）。
 - **全链路契约复核已闭环**：§1 数据层（commits `0efb2cb`、`7c1e24e`，指纹 `e6bbbc9481f2...`）、§2–§3 运行时与 Trace（commits `f254864`、`508dda8`）、§4 评估器与用例校准（commits `db2780a`、`848a14e`、`a5b7df2`）、`iter_v2` 证据引用守卫（commit `93b7a8d`）。
