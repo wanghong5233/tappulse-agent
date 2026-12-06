@@ -7,7 +7,7 @@
 
 # 产品需求文档（PRD）
 
-> 对应架构与契约：[ARCHITECTURE.md](ARCHITECTURE.md) ｜ 调研与取舍依据：[RESEARCH.md](RESEARCH.md) ｜ 当前状态：[STATUS.md](STATUS.md)
+> 对应架构与契约：[ARCHITECTURE.md](ARCHITECTURE.md) ｜ 调研与取舍依据：[RESEARCH.md](RESEARCH.md)
 
 ---
 

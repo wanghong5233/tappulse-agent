@@ -7,7 +7,7 @@
 
 # 系统与评估联动架构设计（Architecture）
 
-> 需求来源：[PRD.md](PRD.md) ｜ 选型依据：[RESEARCH.md](RESEARCH.md) ｜ 当前状态：[STATUS.md](STATUS.md)  
+> 需求来源：[PRD.md](PRD.md) ｜ 选型依据：[RESEARCH.md](RESEARCH.md)  
 > 本文是编码的唯一蓝图：数据层、Agent 运行时、Trace 契约、评估流水线。确认后精简为 `deliverables/任务一/设计文档.md` 与 `deliverables/任务二/评估设计.md`。
 
 ---

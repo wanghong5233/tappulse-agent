@@ -7,7 +7,7 @@
 
 # 调研与选型依据（Research）
 
-> 对应需求：[PRD.md](PRD.md) ｜ 架构契约：[ARCHITECTURE.md](ARCHITECTURE.md) ｜ 当前状态：[STATUS.md](STATUS.md)  
+> 对应需求：[PRD.md](PRD.md) ｜ 架构契约：[ARCHITECTURE.md](ARCHITECTURE.md)  
 > 调研原则：先广度扫描（业务现状 + 原题四方向 + 业界成熟开源与标准协议），再收敛拍板，杜绝闭门造车与过度引入重型框架。
 
 ---

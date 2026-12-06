@@ -3,8 +3,9 @@
 .env.*
 !.env.example
 
-# Local exam source materials & IDE tooling (never commit or push)
+# Local exam source materials, submission export & IDE tooling (never commit or push)
 0材料/
+deliverables/
 .cursor/
 
 # Generated data and ad-hoc traces

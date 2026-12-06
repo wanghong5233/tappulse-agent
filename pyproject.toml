@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tapnow-agent-exam"
+name = "tappulse-agent"
 version = "0.1.0"
-description = "DIY LLM Agent & Evaluation Framework for TapNow Agent Data Scientist Take-Home Exam"
+description = "Read-only data diagnostic Agent and offline evaluation harness for AI visual creation engines"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

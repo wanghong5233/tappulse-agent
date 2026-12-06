@@ -1,31 +1,22 @@
-# TapNow Agent Data Scientist Take-Home Exam
+# TapPulse · AI 视觉创作引擎数据诊断 Agent 与离线评估体系
 
-DIY LLM Agent（任务一）与 Agent 评估体系（任务二）完整工程实现。
+面向多模型 AI 视觉创作平台运行流水的只读数据诊断 Agent（`tapnow_agent`）与确定性规则 + 跨家族三路 Judge 离线评估体系（`tapnow_eval`）。
 
-## 项目结构（含中文交付目录与补充工程文档）
+- **演示录屏**：<https://wh5233.me/videos/tappulse-agent-demo.mp4>
+- **工程规格文档**：[`docs/PRD.md`](docs/PRD.md) ｜ [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) ｜ [`docs/RESEARCH.md`](docs/RESEARCH.md) ｜ [`docs/pitfalls/01-evaluator-calibration-pitfalls.md`](docs/pitfalls/01-evaluator-calibration-pitfalls.md)
+
+## 项目结构
 
 ```text
 .
-├── deliverables/            # 对齐笔试提交要求的中文核心交付物（打包时映射至压缩包顶层）
-│   ├── 任务一/
-│   │   ├── 设计文档.md       # 选题动机、非脚本边界、Agent 四要素拆解与 6 工具契约表
-│   │   ├── 录屏链接.md       # 5–10 分钟演示与真实排障博弈录屏链接及时间轴
-│   │   └── ai_workflow_log.md # 贯穿任务一与任务二的 AI Copilot 协作与纠偏日志
-│   ├── 任务二/
-│   │   ├── 评估设计.md       # Q1–Q5 业务问题、四维评分+G1–G5 门禁、分层分析与自省
-│   │   ├── 评估结果表.csv    # 带各维度分、门禁状态与可读中文评分理由的完整评估表
-│   │   ├── case_study.md    # 4 条典型低分与“S_w=100 伪满分”轨迹逐跳根因剖析
-│   │   ├── 迭代建议.md       # 3 条带基线数据与量化预期的可落地工程建议
-│   │   └── 改后复评.md       # 落地单点修复后的 dev + holdout 配对统计复评报告
-│   └── 开始与完成时间.txt    # 实际起止时间记录（48h 窗口内）
 ├── src/
-│   ├── tapnow_agent/        # 任务一：手撸 Agent Loop、权限状态机、四维上下文、6 只读工具、OTel Trace
-│   └── tapnow_eval/         # 任务二：确定性规则 + 跨家族三路 Judge、校准、分层统计与配对检验
-├── data/                    # 确定性业务数据库生成器（generate_db.py）、30 条评测集（eval_cases.yaml）与概览图
+│   ├── tapnow_agent/        # 数据诊断 Agent：手撸 Agent Loop、权限状态机、四维上下文、6 只读工具、OTel Trace
+│   └── tapnow_eval/         # 离线评估体系：确定性规则 + 跨家族三路 Judge、校准、分层统计与配对检验
+├── data/                    # 确定性业务数据库生成器（generate_db.py）、30 条评测集（eval_cases.yaml）与样例 CSV
 ├── traces/                  # 运行落盘轨迹（baseline_v1 / iter_v2 的 sessions.jsonl、评分与分层表）
-├── docs/                    # 补充工程设计文档（PRD / RESEARCH / ARCHITECTURE / STATUS / pitfalls）
-├── tests/                   # 150+ 零网络开销离线单元测试（SQL 引擎沙箱、循环守卫、评分器与统计检验）
-├── pyproject.toml           # 精简依赖声明与 ruff / pytest 配置
+├── docs/                    # 工程设计规格文档（PRD / RESEARCH / ARCHITECTURE / pitfalls）
+├── tests/                   # 164 条零网络开销离线单元测试（SQL 引擎沙箱、循环守卫、评分器与统计检验）
+├── pyproject.toml           # 精简依赖声明与 CLI 入口（tappulse / tappulse-eval）
 ├── requirements.txt         # 与 pyproject.toml 对齐的最小依赖清单
 └── .env.example             # 阿里云百炼（或任意 OpenAI 兼容接口）配置模板
 ```
@@ -53,30 +44,35 @@ cp .env.example .env
 python data/generate_db.py
 ```
 
-### 2. 运行任务一：TapPulse 自主数据诊断 Agent
+### 2. 运行 TapPulse 自主数据诊断 Agent
 
 安装后可直接输入极简命令 `tappulse`（或 `python -m tapnow_agent`）进入交互式诊断终端：
 
 ```bash
 # 方式 A（推荐）：零参数直接进入多轮交互式会话
-# 内置快捷指令：/trace 查看本轮轨迹摘要 | /report 导出图表报告 | /new 新会话 | /exit 退出
+# 内置快捷指令：/trace 查看瀑布轨迹（支持 /trace S#、/trace full） | /report 导出图表报告 | /new 新会话 | /exit 退出
 tappulse
 
 # 方式 B：单次提问（实时流式回显工具调用树并将 OTel Trace 写入 traces/adhoc/sessions.jsonl）
 tappulse ask "11 月 18 号前后失败率是不是出问题了？帮我查查原因"
 
-# 方式 C：从已有会话轨迹直接渲染可视化报告与 PNG 图表
+# 方式 C：从已有会话轨迹直接查看瀑布树或渲染可视化报告与 PNG 图表
+tappulse trace --trace-dir traces/iter_v2 --trace-id iter_v2.rca_01.t1
 tappulse report --trace-dir traces/baseline_v1 --trace-id baseline_v1.rca_04.t1
 
 # 方式 D：直接挂载自有业务数据文件（任意 SQLite .db 或本地 .csv，自动动态自省表结构并开启只读沙箱）
-tappulse --db path/to/your_business_data.csv
+tappulse --db data/sample_ad_creative.csv
 ```
 
-### 3. 运行任务二：离线评估、信度校准与改后配对复评
+### 3. 运行离线评估、信度校准与改后配对复评
 
 ```bash
 # 零参数快速总览：裁判信度校准 + 改前 vs 改后（baseline_v1 → iter_v2）跨切分复评与翻转明细
 tappulse-eval
+
+# 微观 Case 剖析（评分理由、Veto 门禁截断与模拟用户反馈）与 150 DPI 诊断双图生成
+tappulse-eval inspect simple_02 rca_03 simple_03
+tappulse-eval plot
 
 # 1) 批量运行 30 条评测用例 × 3 次独立试验
 python -m tapnow_eval run --run-version baseline_v1 --trials 3 --workers 4
