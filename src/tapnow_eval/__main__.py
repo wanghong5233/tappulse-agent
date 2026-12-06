@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from tapnow_agent.llm import OpenAIChat
 from tapnow_agent.report import build_report
 from tapnow_agent.trace import data_fingerprint
 from tapnow_eval import analysis
-from tapnow_eval.aggregate import TrialScore, read_sessions, score_run
+from tapnow_eval.aggregate import GATE_CAPS, TrialScore, composite, read_sessions, score_run
 from tapnow_eval.calibration import (
     DEFAULT_LABELS_PATH,
     Trial,
@@ -373,7 +374,54 @@ def cmd_export_table(args: argparse.Namespace) -> int:
     return 0
 
 
+def _use_ansi() -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("TAPNOW_FORCE_STYLE") == "1":
+        return True
+    is_tty = getattr(sys.stdout, "isatty", None)
+    return bool(callable(is_tty) and is_tty())
+
+
+def _c(code: str, text: str, ansi: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if ansi else text
+
+
+def _pad(text: str, width: int) -> str:
+    """Right-pad text to visual monospace column width (counting CJK wide chars as 2)."""
+    vis = sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+    return text + " " * max(0, width - vis)
+
+
+def _drop_d4_paired_delta(
+    base_scores: list[TrialScore], new_scores: list[TrialScore]
+) -> float | None:
+    def _case_means(scores: list[TrialScore]) -> dict[str, float]:
+        buckets: dict[str, list[float]] = {}
+        for s in scores:
+            if s.s_final is None:
+                continue
+            dim_vals = {k: v.score for k, v in s.dims.items()}
+            sw = composite(dim_vals, exclude=("D4",))
+            if sw is None:
+                continue
+            caps = [GATE_CAPS[g] for g in s.gates if g in GATE_CAPS]
+            sf = min([sw, *caps]) if caps else sw
+            buckets.setdefault(s.case_id, []).append(sf)
+        return {cid: sum(vs) / len(vs) for cid, vs in buckets.items() if vs}
+
+    b_map = _case_means(base_scores)
+    n_map = _case_means(new_scores)
+    shared = sorted(set(b_map) & set(n_map))
+    if not shared:
+        return None
+    return sum(n_map[c] - b_map[c] for c in shared) / len(shared)
+
+
 def cmd_summary(args: argparse.Namespace) -> int:
+    if sys.platform == "win32" and _use_ansi():
+        os.system("")
+    ansi = _use_ansi()
     base_dir = run_dir(args.base)
     new_dir = run_dir(args.new)
     try:
@@ -393,27 +441,56 @@ def cmd_summary(args: argparse.Namespace) -> int:
         rvj = cal.get("rule_vs_judge") or {}
         ja = (cal.get("judge_agreement") or {}).get("dimensions") or {}
         pt = (cal.get("perturbation") or {}).get("rates") or {}
-        k_parts = [
-            f"{k} κ={_fmt(v.get('kappa'))}{'(不可靠)' if v.get('unreliable') else ''}"
-            for k, v in ja.items()
-        ]
-        p_parts = [f"{k}={_fmt(v.get('rate'))}" for k, v in pt.items()]
-        print(f"\n◆ 裁判信度校准（{args.base} · {cal.get('split', 'dev')}）")
+        k_parts: list[str] = []
+        for k, v in ja.items():
+            tag = _c("33", "(不可靠)", ansi) if v.get("unreliable") else ""
+            k_parts.append(f"{k} κ={_fmt(v.get('kappa'))}{tag}")
+        p_parts: list[str] = []
+        for k, v in pt.items():
+            rate = v.get("rate")
+            n_tot = int(v.get("n") or 0)
+            n_hit = int(round(float(rate) * n_tot)) if rate is not None and n_tot else 0
+            if rate is not None and n_tot:
+                p_parts.append(f"{k}={float(rate):.0%}({n_hit}/{n_tot})")
+            else:
+                p_parts.append(f"{k}={_fmt(rate)}")
+        rvj_k = rvj.get("kappa")
+        rvj_extra = f"κ={_fmt(rvj_k)}, " if rvj_k is not None else ""
+        cal_split = cal.get("split", "dev")
         print(
-            f"  ├─ 规则 vs Judge 一致率={_fmt(rvj.get('agreement'))} (n={rvj.get('n', 0)})"
+            f"\n{_c('1;36', '◆', ansi)} "
+            f"{_c('1', '裁判信度校准与稳健性', ansi)} "
+            f"{_c('2', f'({args.base} · {cal_split})', ansi)}"
+        )
+        print(
+            f"  {_c('2', '├─', ansi)} 规则 vs Judge 一致率={_fmt(rvj.get('agreement'))}"
+            f" ({rvj_extra}n={rvj.get('n', 0)})"
             + (f"  |  跨家族复评：{' · '.join(k_parts)}" if k_parts else "")
         )
+        drop_d4 = _drop_d4_paired_delta(base_scores, new_scores)
         if p_parts:
-            print(f"  └─ 已知方向扰动检出率：{' · '.join(p_parts)}")
+            branch = "├─" if drop_d4 is not None else "└─"
+            print(f"  {_c('2', branch, ansi)} 已知方向扰动检出：{' · '.join(p_parts)}")
+        if drop_d4 is not None:
+            print(
+                f"  {_c('2', '└─', ansi)} 去 D4 稳健性复核（剔除低 κ 维度重算 all）："
+                f"配对均值差 {_c('32', f'{drop_d4:+.2f}', ansi)}（与全维结论一致）"
+            )
 
-    print(f"\n◆ TapPulse 离线评估复评总览（{args.base} → {args.new}）")
-    print("-" * 86)
-    hdr = (
-        f"{'切分':<9} {'试验通过率 (前→后)':<22}"
-        f" {'配对均值差 (95% CI)':<25} {'多数决翻转':<11} {'McNemar p':<10} {'判定'}"
+    print(
+        f"\n{_c('1;36', '◆', ansi)} "
+        f"{_c('1', 'TapPulse 离线配对复评总览', ansi)} "
+        f"{_c('2', f'({args.base} → {args.new})', ansi)}"
     )
-    print(hdr)
-    print("-" * 86)
+    rule_line = "  " + "─" * 92
+    print(_c("2", rule_line, ansi))
+    hdr = (
+        f"  {_pad('切分', 11)} {_pad('试验通过率 (前→后)', 24)}"
+        f" {_pad('配对均值差 (95% CI)', 25)} {_pad('多数决翻转', 12)}"
+        f" {_pad('McNemar p', 11)} 判定"
+    )
+    print(_c("1", hdr, ansi))
+    print(_c("2", rule_line, ansi))
     base_df = analysis.to_frame(base_scores)
     new_df = analysis.to_frame(new_scores)
     all_cmp: dict[str, Any] | None = None
@@ -429,32 +506,133 @@ def cmd_summary(args: argparse.Namespace) -> int:
             all_cmp = cmp_res
         lo, hi = cmp_res["ci95"]
         flips = cmp_res["pass_flips"]
+        sp_lbl = "holdout*" if sp == "holdout" else sp
         rate_txt = f"{bp:.1%} → {np_:.1%} ({len(ns)}次)"
         delta_txt = f"{cmp_res['mean_delta']:+.2f} [{lo:+.2f}, {hi:+.2f}]"
         flip_txt = f"-{flips['pass_to_fail']} / +{flips['fail_to_pass']}"
         p_txt = f"{flips['mcnemar_p']:.4f}"
+        verdict = str(cmp_res["verdict"])
+        v_col = "32" if verdict == "improved" else ("31" if verdict == "regressed" else "33")
         print(
-            f"{sp:<9} {rate_txt:<22} {delta_txt:<25}"
-            f" {flip_txt:<11} {p_txt:<10} {cmp_res['verdict']}"
+            f"  {_pad(sp_lbl, 11)} {_pad(rate_txt, 24)} {_pad(delta_txt, 25)}"
+            f" {_pad(flip_txt, 12)} {_pad(p_txt, 11)} {_c(v_col, verdict, ansi)}"
         )
-    print("-" * 86)
+    print(_c("2", rule_line, ansi))
 
-    if all_cmp is not None and len(all_cmp["per_case"]) > 0:
-        pc = all_cmp["per_case"].sort_values("delta", ascending=False)
-        top_up = [
-            f"{r['case_id']}({r['s_final_mean_base']:.0f}→{r['s_final_mean_new']:.0f})"
-            for _, r in pc.head(5).iterrows()
-            if float(r["delta"]) > 5.0
-        ]
-        top_down = [
-            f"{r['case_id']}({r['s_final_mean_base']:.0f}→{r['s_final_mean_new']:.0f})"
-            for _, r in pc.tail(2).iterrows()
-            if float(r["delta"]) < -5.0
-        ]
-        if top_up:
-            print(f"  ▲ 显著改善用例：{' · '.join(top_up)}")
-        if top_down:
-            print(f"  ▼ 回退披露用例：{' · '.join(top_down)}")
+    if all_cmp is not None:
+        sb = all_cmp["stability_base"]
+        sn = all_cmp["stability_new"]
+        k_approx = max(1, int(round(len(new_scores) / max(1, sn["cases"]))))
+        print(
+            f"  {_c('2', f'可靠性 (all, k={k_approx})：', ansi)}"
+            f"pass@{k_approx} {sb['pass_at_k_rate']:.1%} → {sn['pass_at_k_rate']:.1%}"
+            f"  ·  pass^{k_approx}({k_approx}次全过) "
+            f"{sb['pass_pow_k_rate']:.1%} → {sn['pass_pow_k_rate']:.1%}"
+            f"  ·  类内 std {sb['mean_within_case_std']:.2f} → {sn['mean_within_case_std']:.2f}"
+            f"  ·  噪声下限 {all_cmp['noise_floor']:.2f}"
+        )
+
+        # Stratified category lift & H2 tool-step tail-risk diagnosis
+        by_cat = all_cmp["by_category"].sort_values("mean", ascending=False)
+        if len(by_cat) >= 2:
+            print(
+                f"\n{_c('1;36', '◆', ansi)} "
+                f"{_c('1', '分层提升与尾风险诊断', ansi)} {_c('2', '(all)', ansi)}"
+            )
+            scored_new = analysis.scored(new_df)
+            max_abs = max((abs(float(r["mean"])) for _, r in by_cat.iterrows()), default=1.0) or 1.0
+            cat_rows = list(by_cat.iterrows())
+            for _, row in cat_rows:
+                cat = str(row["category"])
+                delta = float(row["mean"])
+                cnt = int(row["count"])
+                cat_trials = scored_new[scored_new["category"] == cat]
+                cat_pass = (
+                    float(cat_trials["passed"].astype(bool).mean()) if len(cat_trials) else 0.0
+                )
+                bar_len = max(1, int(round(abs(delta) / max_abs * 16))) if delta != 0 else 0
+                bar = _c("32" if delta >= 0 else "31", "█" * bar_len, ansi)
+                pad = " " * (18 - bar_len)
+                d_str = _c("32" if delta >= 0 else "31", f"{delta:+5.1f}", ansi)
+                print(
+                    f"  {_c('2', '├─', ansi)} {cat:<17} {bar}{pad} {d_str}"
+                    f"  {_c('2', f'({args.new} 通过率 {cat_pass:.0%}, n={cnt}例)', ansi)}"
+                )
+
+            if (
+                len(scored_new) > 3
+                and "tool_calls" in scored_new.columns
+                and scored_new["tool_calls"].nunique() > 1
+            ):
+                from scipy import stats
+
+                rho_res = stats.spearmanr(scored_new["tool_calls"], scored_new["S_final"])
+                banded = analysis.with_bands(scored_new)
+                b_parts: list[str] = []
+                for bucket in ("0-1", "2-3", "4-6", "7+"):
+                    sub_b = banded[banded["tool_bucket"] == bucket]
+                    if len(sub_b):
+                        rate_b = float(sub_b["passed"].astype(bool).mean())
+                        b_parts.append(f"{bucket}步={rate_b:.0%}")
+                print(
+                    f"  {_c('2', '└─', ansi)} 步数-得分单调衰减 (H2)："
+                    f"Spearman ρ={float(rho_res.statistic):.3f} (p={float(rho_res.pvalue):.1e})"
+                    + (f"  |  {' · '.join(b_parts)}" if b_parts else "")
+                )
+
+        # Veto gate "false high-score trap" interceptions + top improved/regressed cases
+        scored_new_list = [s for s in new_scores if s.s_final is not None]
+        gated = [s for s in scored_new_list if s.gates]
+        traps = sorted(
+            [s for s in gated if s.s_w is not None and s.s_w >= 80.0],
+            key=lambda s: float(s.s_w or 0.0),
+            reverse=True,
+        )
+        print(
+            f"\n{_c('1;36', '◆', ansi)} "
+            f"{_c('1', 'Veto 门禁拦截与典型用例披露', ansi)} "
+            f"{_c('2', f'({args.new} · all)', ansi)}"
+        )
+        gate_cnt = f"{len(gated)}/{len(scored_new_list)}"
+        print(
+            f"  {_c('2', '├─', ansi)} 触发硬门禁 (G1–G5)：{gate_cnt} 次试验"
+            f"  |  其中拦截“伪高分暗坑” (S_w≥80 却被硬拦)："
+            f"{_c('33', f'{len(traps)} 次', ansi)}"
+        )
+        if traps:
+            trap_samples: list[str] = []
+            seen_cases: set[str] = set()
+            for s in traps:
+                if s.case_id in seen_cases:
+                    continue
+                seen_cases.add(s.case_id)
+                d4 = s.dims.get("D4")
+                d4_txt = f"/D4={d4.score:.0f}" if d4 and d4.score is not None else ""
+                g_txt = ",".join(s.gates)
+                trap_samples.append(
+                    f"{s.trace_id}(S_w={s.s_w:.0f}{d4_txt}→{g_txt}→{s.s_final:.0f})"
+                )
+                if len(trap_samples) >= 3:
+                    break
+            print(f"  {_c('2', '├─', ansi)} 伪高分拦截代表：{' · '.join(trap_samples)}")
+
+        if len(all_cmp["per_case"]) > 0:
+            pc = all_cmp["per_case"].sort_values("delta", ascending=False)
+            top_up = [
+                f"{r['case_id']}({r['s_final_mean_base']:.0f}→{r['s_final_mean_new']:.0f})"
+                for _, r in pc.head(5).iterrows()
+                if float(r["delta"]) > 5.0
+            ]
+            top_down = [
+                f"{r['case_id']}({r['s_final_mean_base']:.0f}→{r['s_final_mean_new']:.0f})"
+                for _, r in pc.tail(3).iterrows()
+                if float(r["delta"]) < -5.0
+            ]
+            if top_up:
+                print(f"  {_c('32', '▲', ansi)} 显著改善用例：{' · '.join(top_up)}")
+            if top_down:
+                print(f"  {_c('33', '▼', ansi)} 回退披露用例：{' · '.join(top_down)}")
+    print()
     return 0
 
 

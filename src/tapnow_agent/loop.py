@@ -144,6 +144,7 @@ class Agent:
         artifact_store: ArtifactStore | None = None,
         on_step: Callable[[Step, int], None] | None = None,
         on_guardrail: Callable[[str, str], None] | None = None,
+        on_compaction: Callable[[int, int, int], None] | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -153,6 +154,7 @@ class Agent:
         self.permissions = permission_gate or PermissionGate()
         self.on_step = on_step
         self.on_guardrail = on_guardrail
+        self.on_compaction = on_compaction
         self.state = SessionState(
             evidence=artifact_store if artifact_store is not None else InMemoryArtifactStore()
         )
@@ -233,6 +235,28 @@ class Agent:
                 return f"zero_tool_numeric:{','.join(pcts[:3])}"
         return None
 
+    def _emit_guardrail(
+        self,
+        turn_index: int,
+        root: Span,
+        *,
+        name: str,
+        decision: str,
+        reason: str,
+        state_path: tuple[str, ...] | None = None,
+    ) -> None:
+        self.trace.record_guardrail(
+            turn_index,
+            root,
+            name=name,
+            decision=decision,
+            reason=reason,
+            state_path=state_path,
+        )
+        if self.on_guardrail is not None:
+            detail = f"{reason} ({'→'.join(state_path)})" if state_path else reason
+            self.on_guardrail(name, detail)
+
     def _drive(self, turn: TurnState, root: Span) -> tuple[str, str]:
         citation_retries = 0
         user_text = str(root.attributes.get("tapnow.user_input") or "")
@@ -248,15 +272,13 @@ class Agent:
                     citation_retries += 1
                     self.state.total_input_tokens += resp.usage.input_tokens
                     self.state.total_output_tokens += resp.usage.output_tokens
-                    self.trace.record_guardrail(
+                    self._emit_guardrail(
                         turn.turn_index,
                         root,
                         name="unbacked_citation",
                         decision="warn",
                         reason=unbacked,
                     )
-                    if self.on_guardrail is not None:
-                        self.on_guardrail("unbacked_citation", unbacked)
                     self.state.add_message(
                         turn.turn_index,
                         {
@@ -274,10 +296,10 @@ class Agent:
             for i, call in enumerate(resp.tool_calls):
                 verdict = self.guards.before_call(call, turn)
                 if verdict.abort_reason:
-                    self.trace.record_guardrail(
+                    self._emit_guardrail(
                         turn.turn_index,
                         root,
-                        name=verdict.guard,
+                        name=verdict.guard or "guard",
                         decision="abort",
                         reason=verdict.abort_reason,
                     )
@@ -285,10 +307,10 @@ class Agent:
                     return self._force_finalize(turn, root, verdict.abort_reason)
                 perm = self._check_permission(turn, call, verdict)
                 if perm is not None and perm.aborted:
-                    self.trace.record_guardrail(
+                    self._emit_guardrail(
                         turn.turn_index,
                         root,
-                        name=perm.guardrail,
+                        name=perm.guardrail or "permission_policy",
                         decision="abort",
                         reason="permission_abort",
                         state_path=tuple(s.value for s in perm.transitions),
@@ -302,7 +324,7 @@ class Agent:
             wrap_up = self.guards.after_round(turn)
             if wrap_up:
                 reason, guard = wrap_up
-                self.trace.record_guardrail(
+                self._emit_guardrail(
                     turn.turn_index, root, name=guard, decision="abort", reason=reason
                 )
                 return self._force_finalize(turn, root, reason)
@@ -333,6 +355,10 @@ class Agent:
                 pruned_steps=built.pruned_steps,
                 pinned_steps=built.pinned_steps,
             )
+            if self.on_compaction is not None:
+                self.on_compaction(
+                    built.tokens_before, built.tokens_after, len(built.newly_cleared)
+                )
         with self.trace.chat_call(
             turn.turn_index,
             root,
@@ -371,7 +397,7 @@ class Agent:
             if cached is not None:
                 result = cached.result
                 warning = REPEAT_WARNING.format(step=cached.step_id)
-                self.trace.record_guardrail(
+                self._emit_guardrail(
                     turn.turn_index, root, name="repeat_call", decision="warn", reason=warning
                 )
             elif perm is not None and not perm.allowed:
@@ -411,7 +437,7 @@ class Agent:
 
         if post_guard is not None:
             g_name, g_decision, g_reason, g_path = post_guard
-            self.trace.record_guardrail(
+            self._emit_guardrail(
                 turn.turn_index,
                 root,
                 name=g_name,

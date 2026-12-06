@@ -20,7 +20,7 @@ from tapnow_agent.config import DEFAULT_DB_PATH, PROJECT_ROOT, load_settings
 from tapnow_agent.llm import ChatClient, OpenAIChat
 from tapnow_agent.loop import Agent, TurnResult
 from tapnow_agent.prompts import DEFAULT_PROMPT_VERSION, load_system_prompt
-from tapnow_agent.report import build_report
+from tapnow_agent.report import build_report, summarize_report_charts
 from tapnow_agent.state import Step
 from tapnow_agent.tools.catalog import build_registry
 from tapnow_agent.tools.registry import Registry
@@ -32,7 +32,9 @@ _ARGS_PREVIEW = 92
 _SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+)$", re.MULTILINE)
 _MD_BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_MD_CODE_RE = re.compile(r"`([^`\n]+)`")
 _MD_CITE_RE = re.compile(r"(\[S\d+\])")
+_MD_TABLE_SEP_RE = re.compile(r"^(\s*\|[\s:\-\|]+\|\s*)$", re.MULTILINE)
 
 
 def _supports_ansi(stream: TextIO) -> bool:
@@ -54,10 +56,136 @@ def _enable_windows_console() -> None:
 def _render_markdown_tty(text: str, ansi: bool) -> str:
     if not ansi:
         return text
-    styled = _MD_HEADING_RE.sub(r"\033[1;36m\2\033[0m", text)
+    styled = _MD_TABLE_SEP_RE.sub(r"\033[2m\1\033[0m", text)
+    styled = _MD_HEADING_RE.sub(r"\033[1;36m\2\033[0m", styled)
     styled = _MD_BOLD_RE.sub(r"\033[1;97m\1\033[0m", styled)
+    styled = _MD_CODE_RE.sub(r"\033[33m\1\033[0m", styled)
     styled = _MD_CITE_RE.sub(r"\033[36m\1\033[0m", styled)
     return styled
+
+
+def _short_date(val: Any) -> str:
+    s = str(val or "")
+    return s[5:] if len(s) == 10 and s[4] == "-" and s[7] == "-" else s
+
+
+def _fmt_k(n: int) -> str:
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def _format_step_args(step: Step) -> tuple[str, str | None]:
+    """Return (inline_summary, optional_sql_subline) without cutting key params mid-word."""
+    try:
+        parsed = json.loads(step.arguments) if step.arguments else {}
+    except json.JSONDecodeError:
+        parsed = None
+
+    if step.tool == "run_sql":
+        sql: str | None = None
+        if step.executed_sql:
+            first = step.executed_sql[0]
+            if isinstance(first, str) and not first.startswith("-- "):
+                sql = " ".join(first.split())
+        if sql is None and isinstance(parsed, dict) and isinstance(parsed.get("sql"), str):
+            sql = " ".join(parsed["sql"].split())
+        return "", sql
+
+    if not isinstance(parsed, dict) or not parsed:
+        flat = " ".join(step.arguments.split())
+        return ("" if not flat or flat == "{}" else flat[:_ARGS_PREVIEW]), None
+
+    def _flt(raw: Any) -> str:
+        if not isinstance(raw, dict):
+            return ""
+        parts = [f"{k}={v}" for k, v in raw.items() if v is not None]
+        return f" · where({', '.join(parts)})" if parts else ""
+
+    if step.tool == "lookup_metric":
+        return f'term="{parsed.get("term", "")}"', None
+    if step.tool == "metric_timeseries":
+        m = parsed.get("metric", "")
+        s0, s1 = _short_date(parsed.get("start_date")), _short_date(parsed.get("end_date"))
+        return f"{m} · {s0}..{s1}{_flt(parsed.get('filters'))}", None
+    if step.tool == "compare_segments":
+        m = parsed.get("metric", "")
+        dim = parsed.get("dimension", "")
+        t0, t1 = _short_date(parsed.get("target_start")), _short_date(parsed.get("target_end"))
+        b0, b1 = _short_date(parsed.get("baseline_start")), _short_date(parsed.get("baseline_end"))
+        return f"{m} by {dim} · {t0}..{t1} vs {b0}..{b1}{_flt(parsed.get('filters'))}", None
+    if step.tool == "profile_data_quality":
+        s0, s1 = _short_date(parsed.get("start_date")), _short_date(parsed.get("end_date"))
+        cols = parsed.get("columns")
+        c_part = f" · cols={cols}" if cols else ""
+        return (f"{s0}..{s1}{c_part}" if (s0 or s1) else c_part.lstrip(" ·")), None
+    return " ".join(step.arguments.split())[:_ARGS_PREVIEW], None
+
+
+def _format_step_insight(step: Step) -> tuple[str | None, str | None]:
+    """Return (short_metric_insight, warning_text) from full_data if present."""
+    data = step.full_data
+    if not step.ok or not isinstance(data, dict):
+        return None, None
+    warn = data.get("warning")
+    warn_txt = " ".join(warn.split()) if isinstance(warn, str) and warn.strip() else None
+
+    if step.tool == "lookup_metric":
+        matches = data.get("matches") or []
+        keys = [str(m.get("metric_key")) for m in matches[:2] if isinstance(m, dict)]
+        return (f"→ {', '.join(keys)}" if keys else None), warn_txt
+    if step.tool == "metric_timeseries":
+        is_ratio = data.get("value_type") == "ratio" or str(data.get("metric", "")).endswith(
+            "_rate"
+        )
+        base = data.get("baseline") or {}
+        med = base.get("median")
+        anoms = data.get("anomalous_dates") or []
+        parts: list[str] = []
+        if med is not None:
+            parts.append(f"基线 {med * 100:.2f}%" if is_ratio else f"基线 {med:.2f}")
+        parts.append(f"异常日 {len(anoms)}天")
+        return " · ".join(parts), warn_txt
+    if step.tool == "compare_segments":
+        is_ratio = data.get("value_type") == "ratio" or str(data.get("metric", "")).endswith(
+            "_rate"
+        )
+        tot = data.get("total") or {}
+        chg = tot.get("change")
+        segs = data.get("segments") or []
+        parts = []
+        if chg is not None:
+            parts.append(f"Δ={chg * 100:+.2f}pp" if is_ratio else f"Δ={chg:+.2f}")
+        if segs and isinstance(segs[0], dict):
+            top_v = segs[0].get("value")
+            top_c = segs[0].get("contribution")
+            if top_c is not None:
+                c_txt = f"{top_c * 100:+.2f}pp" if is_ratio else f"{top_c:+.2f}"
+                parts.append(f"top={top_v}({c_txt})")
+        return (" · ".join(parts) if parts else None), warn_txt
+    if step.tool == "profile_data_quality":
+        tot_r = data.get("total_rows")
+        dist = data.get("distinct_task_ids")
+        dup = data.get("duplicate_rows")
+        if dup is None and isinstance(tot_r, int) and isinstance(dist, int):
+            dup = tot_r - dist
+        if tot_r is not None and dup is not None:
+            return f"rows={tot_r:,} · dup={dup:,}", warn_txt
+    if step.tool == "get_schema":
+        tables = data.get("tables") or {}
+        if data.get("source_mode") == "external_custom":
+            names = ", ".join(list(tables.keys())[:3])
+            return f"external({names})", warn_txt
+        return f"{len(tables)}表 · as_of={data.get('as_of_date', '')}", warn_txt
+    return None, warn_txt
+
+
+def _guardrail_action_hint(name: str) -> str:
+    if name == "unbacked_citation":
+        return "拦截无依据草稿，强制重调只读工具"
+    if name in ("sql_readonly", "permission_policy"):
+        return "权限状态机阻断写操作（只读红线）"
+    if name == "repeat_call":
+        return "命中重复调用缓存，阻断无效循环"
+    return "触发运行预算/安全护栏，收敛作答"
 
 
 class _TurnDisplay:
@@ -73,6 +201,7 @@ class _TurnDisplay:
         self._thread: threading.Thread | None = None
         self._active = False
         self._steps = 0
+        self._guardrails = 0
         self._t0 = 0.0
 
     def _clear_spinner_locked(self) -> None:
@@ -97,6 +226,7 @@ class _TurnDisplay:
 
     def start(self) -> None:
         self._steps = 0
+        self._guardrails = 0
         self._t0 = time.monotonic()
         if not self.err_ansi:
             return
@@ -118,52 +248,105 @@ class _TurnDisplay:
 
     def on_step(self, step: Step, duration_ms: int) -> None:
         self._steps += 1
-        args = " ".join(step.arguments.split())[:_ARGS_PREVIEW]
+        inline_args, sql_line = _format_step_args(step)
+        insight, warn_txt = _format_step_insight(step)
         with self._lock:
             self._clear_spinner_locked()
             if self.err_ansi:
                 if step.cache_hit:
-                    icon, tag = "\033[36m↺\033[0m", "cache"
+                    icon, tag = "\033[36m↺\033[0m", "\033[36mcache\033[0m"
                 elif step.ok:
-                    icon, tag = "\033[32m✓\033[0m", "ok"
+                    icon, tag = "\033[32m✓\033[0m", "\033[32mok\033[0m"
                 else:
-                    icon, tag = "\033[33m!\033[0m", "error"
+                    etype = step.error_type or "error"
+                    icon, tag = "\033[33m!\033[0m", f"\033[33merror({etype})\033[0m"
+                arg_part = f"  \033[2m{inline_args}\033[0m" if inline_args else ""
+                ins_part = f"  \033[36m{insight}\033[0m" if insight else ""
                 line = (
                     f"  \033[2m├─\033[0m {icon} \033[1m[{step.step_id}]\033[0m {step.tool}"
-                    f" \033[2m· {tag} · rows={step.row_count} · {duration_ms}ms  {args}\033[0m\n"
+                    f" \033[2m·\033[0m {tag}"
+                    f" \033[2m· rows={step.row_count} · {duration_ms}ms\033[0m"
+                    f"{arg_part}{ins_part}\n"
                 )
+                self.err.write(line)
+                if sql_line:
+                    self.err.write(f"  \033[2m│   \033[36mSQL:\033[0m \033[2m{sql_line}\033[0m\n")
+                if warn_txt:
+                    self.err.write(
+                        f"  \033[2m│   \033[33m! warn:\033[0m \033[33m{warn_txt}\033[0m\n"
+                    )
             else:
-                flag = "cache" if step.cache_hit else ("ok" if step.ok else "error")
+                if step.cache_hit:
+                    flag = "cache"
+                elif step.ok:
+                    flag = "ok"
+                else:
+                    flag = f"error({step.error_type})" if step.error_type else "error"
+                extra = f" {inline_args}" if inline_args else ""
+                ins = f" [{insight}]" if insight else ""
                 line = (
                     f"  ├─ [{step.step_id}] {step.tool} {flag} rows={step.row_count}"
-                    f" ({duration_ms}ms) {args}\n"
+                    f" ({duration_ms}ms){extra}{ins}\n"
                 )
-            self.err.write(line)
+                self.err.write(line)
+                if sql_line:
+                    self.err.write(f"  │   SQL: {sql_line}\n")
+                if warn_txt:
+                    self.err.write(f"  │   ! warn: {warn_txt}\n")
             self.err.flush()
 
     def on_guardrail(self, name: str, reason: str) -> None:
+        self._guardrails += 1
+        hint = _guardrail_action_hint(name)
         with self._lock:
             self._clear_spinner_locked()
             if self.err_ansi:
                 line = (
                     f"  \033[2m├─\033[0m \033[33m!\033[0m \033[33m[guardrail:{name}]\033[0m"
-                    f" \033[2m{reason} → 拦截无依据捷径，重调只读工具\033[0m\n"
+                    f" \033[2m{reason} → {hint}\033[0m\n"
                 )
             else:
-                line = f"  ├─ [guardrail] {name} ({reason}) -> 拦截无依据捷径，重调只读工具\n"
+                line = f"  ├─ [guardrail] {name} ({reason}) -> {hint}\n"
             self.err.write(line)
             self.err.flush()
 
-    def render_answer(self, result: TurnResult, elapsed_s: float) -> None:
+    def on_compaction(self, before: int, after: int, cleared: int) -> None:
+        with self._lock:
+            self._clear_spinner_locked()
+            if self.err_ansi:
+                self.err.write(
+                    f"  \033[2m├─ ≡ [compaction] tokens {before:,} → {after:,}"
+                    f" · cleared={cleared}\033[0m\n"
+                )
+            else:
+                self.err.write(
+                    f"  ├─ [compaction] tokens {before} -> {after} cleared={cleared}\n"
+                )
+            self.err.flush()
+
+    def render_answer(
+        self,
+        result: TurnResult,
+        elapsed_s: float,
+        *,
+        in_tokens: int = 0,
+        out_tokens: int = 0,
+    ) -> None:
+        tok_part = (
+            f" · {_fmt_k(in_tokens)} in / {_fmt_k(out_tokens)} out"
+            if (in_tokens or out_tokens)
+            else ""
+        )
+        guard_part = f" · guardrails={self._guardrails}" if self._guardrails else ""
         if self.err_ansi:
             self.err.write(
                 f"  \033[2m└─ {self._steps} steps · {elapsed_s:.2f}s"
-                f" · stop={result.stop_reason}\033[0m\n"
+                f"{tok_part}{guard_part} · stop={result.stop_reason}\033[0m\n"
             )
         else:
             self.err.write(
                 f"  └─ steps={self._steps} elapsed={elapsed_s:.2f}s"
-                f" (stop_reason={result.stop_reason})\n"
+                f"{tok_part}{guard_part} (stop_reason={result.stop_reason})\n"
             )
         self.err.flush()
 
@@ -174,12 +357,19 @@ class _TurnDisplay:
 
 
 def _answer(agent: Agent, display: _TurnDisplay, text: str) -> TurnResult:
+    in_before = agent.state.total_input_tokens
+    out_before = agent.state.total_output_tokens
     display.start()
     try:
         result = agent.run_turn(text)
     finally:
         elapsed_s = display.stop()
-    display.render_answer(result, elapsed_s)
+    display.render_answer(
+        result,
+        elapsed_s,
+        in_tokens=agent.state.total_input_tokens - in_before,
+        out_tokens=agent.state.total_output_tokens - out_before,
+    )
     return result
 
 
@@ -196,6 +386,7 @@ def _new_agent(
         trace_path=trace_dir / "sessions.jsonl",
         on_step=display.on_step,
         on_guardrail=display.on_guardrail,
+        on_compaction=display.on_compaction,
     )
     return agent, display
 
@@ -427,17 +618,30 @@ def main(argv: list[str] | None = None) -> int:
                         short_id = str(snap["trace_id"])[:8]
                         out_dir = Path(custom) if custom else args.trace_dir / "reports" / short_id
                         report_path = build_report(snap, out_dir)
-                        files = [report_path, *sorted(out_dir.glob("*.png"))]
+                        summaries = dict(summarize_report_charts(snap))
+                        pngs = sorted(out_dir.glob("*.png"))
                         if out_ansi:
                             print(
-                                "  \033[32m✓\033[0m 报告与图表已生成"
-                                "（按住 Ctrl 点击路径即可在编辑器打开）："
+                                f"  \033[32m✓\033[0m 诊断报告与 {len(pngs)} 张确定性图表已生成"
+                                "（按住 Ctrl 点击路径即可打开）："
                             )
-                            for fp in files:
-                                print(f"    \033[36m{_rel_display(fp)}\033[0m")
+                            print(f"    \033[2m├─\033[0m \033[36m{_rel_display(report_path)}\033[0m"
+                                  "  \033[2m完整对话 + 证据表 + 嵌入图表\033[0m")
+                            for idx_p, fp in enumerate(pngs):
+                                branch = "└─" if idx_p == len(pngs) - 1 else "├─"
+                                desc = summaries.get(fp.name, "")
+                                desc_part = f"  \033[2m{desc}\033[0m" if desc else ""
+                                print(
+                                    f"    \033[2m{branch}\033[0m "
+                                    f"\033[36m{_rel_display(fp)}\033[0m{desc_part}"
+                                )
                             print()
                         else:
-                            print(f"报告已导出：{_rel_display(report_path)}")
+                            rel_rep = _rel_display(report_path)
+                            print(f"报告已导出：{rel_rep}（含 {len(pngs)} 张图表）")
+                            for fp in pngs:
+                                desc = summaries.get(fp.name, "")
+                                print(f"  - {_rel_display(fp)}" + (f" | {desc}" if desc else ""))
                         continue
                     try:
                         _answer(agent, display, text)

@@ -100,6 +100,53 @@ def _chat_outcome(attrs: dict[str, Any]) -> str:
     return "→ final_answer"
 
 
+def _short_date(d: Any) -> str:
+    txt = str(d or "")
+    return txt[5:] if len(txt) == 10 and txt[4] == "-" and txt[7] == "-" else txt
+
+
+def _compact_tool_args(tname: str, attrs: dict[str, Any]) -> str:
+    raw_args = str(attrs.get("gen_ai.tool.call.arguments") or "")
+    parsed = _parse_json(raw_args)
+    if not isinstance(parsed, dict) or not parsed:
+        flat = " ".join(raw_args.split())
+        return "" if not flat or flat == "{}" else _clip(flat, 120)
+
+    def _fmt_filters(f: Any) -> str:
+        if not isinstance(f, dict):
+            return ""
+        pairs = [f"{k}={v}" for k, v in f.items() if v is not None]
+        return f" · where({', '.join(pairs)})" if pairs else ""
+
+    if tname == "lookup_metric":
+        return f'term="{parsed.get("term", "")}"'
+    if tname == "metric_timeseries":
+        m = parsed.get("metric", "")
+        s0, s1 = _short_date(parsed.get("start_date")), _short_date(parsed.get("end_date"))
+        return f"{m} · {s0}..{s1}{_fmt_filters(parsed.get('filters'))}"
+    if tname == "compare_segments":
+        m = parsed.get("metric", "")
+        dim = parsed.get("dimension", "")
+        t0, t1 = _short_date(parsed.get("target_start")), _short_date(parsed.get("target_end"))
+        b0, b1 = _short_date(parsed.get("baseline_start")), _short_date(parsed.get("baseline_end"))
+        return f"{m} by {dim} · {t0}..{t1} vs {b0}..{b1}{_fmt_filters(parsed.get('filters'))}"
+    if tname == "profile_data_quality":
+        s0, s1 = _short_date(parsed.get("start_date")), _short_date(parsed.get("end_date"))
+        cols = parsed.get("columns")
+        col_part = f" · cols={cols}" if cols else ""
+        return f"{s0}..{s1}{col_part}" if (s0 or s1) else col_part.lstrip(" ·")
+    return _clip(" ".join(raw_args.split()), 120)
+
+
+def _tool_warning_detail(attrs: dict[str, Any]) -> str | None:
+    payload = _parse_json(attrs.get("gen_ai.tool.call.result"))
+    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+        warn = payload["data"].get("warning")
+        if isinstance(warn, str) and warn.strip():
+            return " ".join(warn.split())
+    return None
+
+
 def _tool_error_detail(attrs: dict[str, Any]) -> str | None:
     payload = _parse_json(attrs.get("gen_ai.tool.call.result"))
     if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
@@ -242,9 +289,9 @@ def _render_turn(
             sql = _extract_sql(attrs) if tname == "run_sql" else None
             inline_args = ""
             if tname != "run_sql":
-                raw_args = " ".join(str(attrs.get("gen_ai.tool.call.arguments") or "").split())
-                if raw_args and raw_args != "{}":
-                    inline_args = f"  {s.dim(_clip(raw_args, 96))}"
+                compact_args = _compact_tool_args(tname, attrs)
+                if compact_args:
+                    inline_args = f"  {s.dim(compact_args)}"
 
             head = (
                 f"{icon} {s.bold(f'[{sid}]')} {tname} "
@@ -259,10 +306,14 @@ def _render_turn(
                 err_txt = _tool_error_detail(attrs)
                 if err_txt:
                     sub_lines.append(f"   {s.yellow('err:')} {err_txt}")
-            elif full:
-                preview = _tool_result_preview(attrs)
-                if preview:
-                    sub_lines.append(f"   {s.dim('out:')} {s.dim(preview)}")
+            else:
+                warn_txt = _tool_warning_detail(attrs)
+                if warn_txt:
+                    sub_lines.append(f"   {s.yellow('warn:')} {warn_txt}")
+                if full:
+                    preview = _tool_result_preview(attrs)
+                    if preview:
+                        sub_lines.append(f"   {s.dim('out:')} {s.dim(preview)}")
 
             entries.append(sub_lines)
             continue

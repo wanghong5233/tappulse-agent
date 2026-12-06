@@ -308,4 +308,63 @@ def test_trace_view_three_levels_and_cli_subcommand(
     assert "尚无" in render_trace({"turns": [], "spans": []}, ansi=False)
 
 
+def test_live_display_guardrails_warning_and_chart_summaries(
+    db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tapnow_agent.report import summarize_report_charts
+    from tapnow_agent.trace_view import render_trace
+
+    raw_sql = (
+        "SELECT COUNT(*) FROM generation_tasks "
+        "WHERE created_date='2026-11-19' AND model='flux-3'"
+    )
+    fake = FakeLLM(
+        [
+            reply(calls=[call("run_sql", {"sql": "DELETE FROM generation_tasks"}, "c1")]),
+            reply(calls=[call("run_sql", {"sql": raw_sql}, "c2")]),
+            reply(calls=[call("run_sql", {"sql": raw_sql}, "c3")]),
+            reply(calls=[call("compare_segments", _COMPARE, "c4")]),
+            reply("已拒绝写操作，完成核对 [S2][S4]。"),
+        ]
+    )
+    monkeypatch.setattr(
+        agent_cli,
+        "load_settings",
+        lambda: Settings(
+            agent=ModelEndpoint("http://localhost/v1", "test-key", "fake-m"),
+            judge=None,
+            judge2=None,
+            enable_thinking=False,
+        ),
+    )
+    monkeypatch.setattr(agent_cli, "OpenAIChat", lambda *a, **kw: fake)
+    monkeypatch.delenv("TAPNOW_FORCE_STYLE", raising=False)
+    trace_dir = tmp_path / "live_surface"
+    rc = agent_cli.main(
+        ["--db", str(db_path), "--trace-dir", str(trace_dir), "ask", "删除并统计 11-19"]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    # Guardrails for sql_readonly & repeat_call both surface live in terminal
+    assert "[guardrail] sql_readonly" in captured.err
+    assert "[guardrail] repeat_call" in captured.err
+    # Untruncated SQL + dedup warning surface live
+    assert f"SQL: {raw_sql}" in captured.err
+    assert "! warn:" in captured.err
+    # Compact compare_segments args + Kitagawa insight surface live without mid-word truncation
+    assert "failure_rate by model" in captured.err
+
+    rec = json.loads((trace_dir / "sessions.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    rendered = render_trace(rec, "", ansi=False)
+    assert "warn:" in rendered
+    assert "failure_rate by model" in rendered
+
+    summaries = dict(summarize_report_charts(rec))
+    assert "segments_S4.png" in summaries
+    assert "Kitagawa" in summaries["segments_S4.png"]
+
+
 
