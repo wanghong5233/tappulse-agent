@@ -5,6 +5,30 @@
 - **演示录屏**：<https://wh5233.me/videos/tappulse-agent-demo.mp4>
 - **工程规格文档**：[`docs/PRD.md`](docs/PRD.md) ｜ [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) ｜ [`docs/RESEARCH.md`](docs/RESEARCH.md) ｜ [`docs/pitfalls/01-evaluator-calibration-pitfalls.md`](docs/pitfalls/01-evaluator-calibration-pitfalls.md)
 
+## 系统架构
+
+![TapPulse 数据诊断 Agent 与离线评估联动架构](docs/assets/architecture.png)
+
+- **零编排框架 Agent Harness（`tapnow_agent`）**：基于 OpenAI SDK 手写 `Agent Loop`、四维上下文管理（分层保护 / 历史废步裁剪 / 确定性微摘要压缩 / `ArtifactStore` 外置）、工具权限状态机 + SQLite `set_authorizer` 引擎级只读沙箱，逐字落盘 OpenTelemetry GenAI 语义可回放 Trace。
+- **离线评估与裁判校准闭环（`tapnow_eval`）**：在含结构变化、灰度回归、上游故障、分区不全与小样本陷阱的 9.5 万行合成基准库上，结合确定性数字溯源规则与跨家族三路解耦 Judge，先做扰动检出率与跨家族 Cohen's κ 裁判校准，再通过 5 条 Veto 硬门禁拦截“文笔漂亮但结论致命”的伪高分样本，严格区分 `dev`（20 例）与盲测 `holdout`（10 例）。
+
+## 离线评估与单点迭代结果（`baseline_v1` → `iter_v2`）
+
+单变量对照锁定模型、系统提示词、工具签名与数据库快照，仅在 Harness 出口植入确定性 `unbacked_citation` 守卫（拦截幽灵 `[S#]` 引用与零工具编造百分比），在 `30 用例 × 3 试验`（`90 vs 90` 会话，0 崩溃）上的配对复评结果：
+
+| 切分 | 版本 | 试验通过率（Wilson 95% CI） | 用例多数决 | `pass^3`（3/3） | `S_final` 均值 ± SD | `ΔS_final`（95% Bootstrap CI） |
+|---|---|---:|---:|---:|---:|---:|
+| **`dev`**（20 例 / 60 次） | `baseline_v1` → **`iter_v2`** | `38.3%` → **`60.0%`** | `45.0%` → **`65.0%`** | `20.0%` → **`45.0%`** | `59.10` → **`74.94`** | **`+15.84`**（`[+6.20, +26.37]`） |
+| **`holdout`**（10 例 / 30 次盲测） | `baseline_v1` → **`iter_v2`** | `36.7%` → **`56.7%`** | `30.0%` → **`60.0%`** | `10.0%` → **`20.0%`** | `57.37` → **`70.25`** | **`+12.88`**（`[+2.53, +22.32]`） |
+| **`all`**（30 例 / 90 次） | `baseline_v1` → **`iter_v2`** | `37.8%` → **`58.9%`** | `40.0%` → **`63.3%`** | `16.7%` → **`36.7%`** | `58.53` → **`73.38`** | **`+14.85`**（`[+7.63, +22.96]`，McNemar `p=0.039`） |
+
+- 零工具幽灵引用失败由 **`35/90` 归零（`0/90`）**，合法只读拒绝零误伤（`3/3` 满分放行）；G1 致命幻觉门禁率由 `52.2%` 降至 **`23.3%`**。
+- 评估同时暴露二阶瓶颈：长链路多步推理中通过率随工具步数显著衰减（Spearman `ρ = -0.537`：`2–3` 步 `75%` → `4–6` 步 `44%` → `7+` 步 `14%`），并定位出 24 次 `S_w ≥ 80` 却因字段误读或因果过度推断被门禁拦截的伪高分样本。
+
+![6 大业务场景配对复评提升](docs/assets/eval_paired_lift.png)
+
+![Veto 伪高分拦截与多步工具链可靠性衰减](docs/assets/eval_veto_and_decay.png)
+
 ## 项目结构
 
 ```text
